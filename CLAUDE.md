@@ -41,7 +41,7 @@ pnpm typecheck
 
 **Never:**
 - Print, log or commit secrets. `.env` files stay local.
-- Broadcast transactions. Deploys, Safe transactions and anything else on-chain are done by a human. Prepare the command, simulate it and verify the result afterwards.
+- Broadcast transactions. Deploys, Safe transactions and anything else on-chain are done by a human (me). Prepare the command, simulate it and verify the result afterwards.
 - Stage or commit the files listed in `.git/info/exclude`. They are private.
 
 **Git:**
