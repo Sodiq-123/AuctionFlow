@@ -1,0 +1,6 @@
+# Its own workspace root, so pnpm never resolves upward into the repo's
+# workspace: this package must not touch the root lockfile or node_modules.
+packages:
+  - "."
+allowBuilds:
+  esbuild: true

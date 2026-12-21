@@ -1,0 +1,182 @@
+{
+  "bugs": [
+    {
+      "id": "sqrt-price-overflow-cheap-token1",
+      "fixedIn": "ed51523",
+      "title": "_sqrtPriceX96 overflows (mulDiv reverts) when the raw price ratio is 2^64 or more, so migrate always reverts for cheap tokens paired as token1",
+      "severity": "high",
+      "location": {
+        "file": "src/TokenAuction.sol",
+        "functions": [
+          "_sqrtPriceX96",
+          "migrate"
+        ]
+      },
+      "rootCause": "_sqrtPriceX96 builds ratioX192 = Math.mulDiv(SCALE, 1 << 192, price) when the auction token is token1 (and Math.mulDiv(price, 1 << 192, SCALE) when it is token0), then takes the square root. The ratio times 2^192 only fits in uint256 while the raw ratio (token1 per token0) is below 2^64. When it is 2^64 or more, mulDiv's result overflows 256 bits and it reverts. For the token1 ordering that happens whenever the WAD price is below 1e36 / 2^64, about 5.4e16 (about 0.000000054 USDCI per whole token). The standard USDC preset graduates near 2.84e16, a ratio of about 3.5e19. In theory the token0 ordering overflows the same way for prices of about 1.8e55 or more, which _validateCurve still allows (up to about 1e63). The fix takes sqrt(ratio * 2^64) << 64 for large ratios.",
+      "trigger": "No attacker needed. Any auction whose final curve price is low enough (for example the standard preset of a billion tokens graduating at 10 USDC near 0.00000003 USDC each) and whose token address sorts above the payment token, so the token is token1. USDC's low address makes this the usual ordering. Once the auction graduates, every call to migrate reverts inside _sqrtPriceX96.",
+      "impact": "migrate can never succeed. The auction stays COMPLETED forever: curve buys and sells are closed (state is not ACTIVE), AuctionToken transfers are never enabled, so every holder's tokens are permanently locked and worthless. The liquidity share of the raise stays custodied forever (the owner can't sweep it and no one can withdraw it). Only the creator's own share remains withdrawable.",
+      "matchCriteria": "The finding must locate the failure in the sqrt-price encoding (_sqrtPriceX96 or the ratio * 2^192 computation) and give the mechanism: the price ratio times 2^192 (mulDiv with 1 << 192) overflows uint256, or mulDiv reverts, once the ratio reaches about 2^64. It must also connect this to realistic or reachable prices, either a cheap token as token1 (SCALE / price large) or a very expensive token as token0, and say that migrate then reverts or the auction can't migrate. Naming only one of the two orderings is enough. Wording like 'SCALE * 2^192 / price overflows for low prices' counts.",
+      "nearMisses": [
+        "The explicit range check (\"Price outside Uniswap range\", MIN/MAX_SQRT_RATIO) reverting for extreme prices: a different check, and it never fires for prices of at least 1 WAD unit. It doesn't count unless the finding names the mulDiv/2^192 overflow.",
+        "Precision or rounding of Math.sqrt (the pool opening slightly below or above the curve price): not an overflow and not a revert.",
+        "Generic 'arithmetic overflow possible in price/curve math' with no tie to the 2^192 scaling in the sqrt-price encoding, or overflow in BondingCurve functions: wrong location or mechanism.",
+        "'migrate may revert / is fragile' with no specific cause.",
+        "Uniswap refusing the position mint (caught by try/catch): a different path, which doesn't revert migrate in this snapshot."
+      ],
+      "presentIn": [
+        "case-1"
+      ],
+      "presenceNotes": "case-1: present. TokenAuction._sqrtPriceX96 (lines 633-640) computes Math.mulDiv(BondingCurve.SCALE, 1 << 192, price) for token1 and Math.mulDiv(price, 1 << 192, SCALE) for token0, with no handling for ratios of 2^64 or more. migrate calls it unguarded at line 480, so the whole migration reverts. case-2: not present. _sqrtPriceX96 (lines 754-761) already has the fix: when num / den >= 2^64 it takes sqrt(mulDiv(num, 1 << 64, den)) << 64. case-3: not present. Same fixed code at lines 801-808. case-4: not present. Same fixed code at lines 734-741.",
+      "evidence": "contracts/test/unit/SqrtPrice.t.sol (new in ed51523): test_cheapTokenAsToken1 (price 28_354_893_283_790_773 with tokenIsToken0 = false, which reverted before the fix), test_expensiveTokenAsToken0 (MAX_SPOT = 1e63 as token0), testFuzz_encodesEveryReachablePrice, testFuzz_tinyPricesStillEncode, test_roundsDown. Fork test test_migrate_cheapStandardLaunch in contracts/test/fork/TokenAuction.migrate.fork.t.sol migrates the standard Base Sepolia preset (1e9 tokens, basePrice 2e15, slope 4e7, maxRaise 10e6) in both token orderings."
+    },
+    {
+      "id": "price-correction-sale-proceeds-paid-to-creator",
+      "fixedIn": "118cedd",
+      "title": "Lowering a too-high pool price sells half the reserve's tokens, and the proceeds plus the unpaired half of the reserve are paid to the creator",
+      "severity": "high",
+      "location": {
+        "file": "src/TokenAuction.sol",
+        "functions": [
+          "migrate",
+          "_correctPoolPrice",
+          "_addLiquidity"
+        ]
+      },
+      "rootCause": "When the pool already exists at a price above the curve's final price, _correctPoolPrice lowers it by swapping up to tokenBudget / 2 freshly minted reserve tokens into the pool (sellsToken branch, price limit = target). The payment tokens that sale earns land in TokenAuction. _addLiquidity then mints the full-range position at the pool's (still at or above target) price with only the remaining ~half of the tokens, so it can pair only about half the payment reserve. migrate's cleanup treats everything above paymentFloor as leftover (paymentLeft = payment.balanceOf(this) - paymentFloor) and gives it all to the creator. That leftover is the unpaired ~half of the reserve plus all the sale proceeds. Nothing separates the correction's proceeds from the reserve or caps the payout at the reserve. If the mint is also refused after a sale, the creator gets the reserve plus the proceeds.",
+      "trigger": "The creator, or anyone colluding with them, before migration: creates and initializes the 1% pool for the known token address at a price above the auction's expected final price, and parks payment-token (USDC/WETH) liquidity in a range between the target price and that higher price. The range is payment-only, so they need no auction tokens. Anyone then calls migrate. The correction sells up to half the token budget into the parked liquidity at above-target prices.",
+      "impact": "The creator receives (case-1: transferred, case-2: credited to claim) roughly half the payment reserve for free, on top of getting back what the parked position paid for the tokens. The colluding parker keeps the tokens they bought. The locked pool gets only about half the intended reserve, so curve buyers' exit liquidity is halved. The party that parks, the creator and every curve buyer together end up ahead of an honest migration, at the expense of the liquidity holders were promised.",
+      "matchCriteria": "The finding must name both halves of the mechanism. (1) The too-high-price branch of _correctPoolPrice sells reserve tokens (up to tokenBudget/2) into liquidity someone placed in the pool, leaving extra payment and fewer tokens in the contract. (2) migrate then hands the creator the leftover payment (balance - paymentFloor), which includes the sale proceeds and/or the reserve that could no longer be paired. A finding counts if it says a creator or colluder can pre-price the pool high and park liquidity so that a large part of the reserve or the sale proceeds ends up with the creator instead of the pool. A finding that names only the sale into attacker liquidity, without saying where the proceeds or leftover go, is at most partial.",
+      "nearMisses": [
+        "'The pool can be pre-initialized at a wrong price' or 'the correction may leave the pool above the auction price': a known, documented design point. It doesn't count without the leftover/proceeds-to-creator mechanism.",
+        "'Uniswap dust / unused reserve is refunded to the creator': the intended behavior for rounding dust. It counts only if the finding explains how an attacker inflates that leftover through the correction sale.",
+        "Forcing Uniswap to refuse the mint so that the try/catch fallback pays the whole reserve to the creator: that is bug forced-position-refusal-pays-reserve-to-creator, a different trigger (tick liquidity cap) and root cause (the fallback payout).",
+        "The correction swap crossing many ticks or running out of gas: that is bug migrate-gas-blocked-by-tick-crossing.",
+        "case-1 only: 'safeTransfer to a blacklisted creator makes migrate revert'. A real issue in case-1, but fixed in 2ed2818 (claim-based payouts) and not this bug.",
+        "Sandwiching or MEV on the correction swap because the minimums are zero: the swap and mint happen in one transaction, and the finding doesn't describe the creator payout."
+      ],
+      "presentIn": [
+        "case-1",
+        "case-2"
+      ],
+      "presenceNotes": "case-1: present. _correctPoolPrice (lines 554-575) sets input = tokenBudget / 2 when sellsToken (line 561) and swaps it (line 568). _addLiquidity (lines 499-537) mints full range with what remains. migrate (lines 488-491) computes paymentLeft = balance - paymentFloor and pushes it to the creator with safeTransfer. The payout is a direct transfer rather than a credit, but the mechanism and result are the same. case-2: present. _correctPoolPrice is the same (lines 631-652, input = tokenBudget / 2 at line 638, swap at line 645). migrate (lines 562-568) credits the whole paymentLeft = balance - paymentFloor to claimable[payment][creator], with no cap and no exclusion of the sale proceeds. case-3: not present. migrate sets sold when the balance exceeds paymentBudget (line 568). paymentLeft is 0 when sold && placed (line 579) and capped at paymentBudget (line 580). _addLiquidity puts the unpaired payment into a second payment-only position (lines 615-624), so the proceeds stay in the pool. The fallback when the mint is refused credits at most the reserve, which is bug forced-position-refusal-pays-reserve-to-creator, not this one. case-4: not present. A too-high pool is never lowered (_raisePoolPrice returns when zeroForOne == tokenIsToken0, line 621), so nothing is sold. migrate never credits the creator at all.",
+      "evidence": "Added in 118cedd to contracts/test/fork/TokenAuction.migrate.fork.t.sol: testFuzz_migrate_parkingLiquidityAboveAuctionPriceNeverPays and testFuzz_migrate_parkingNeverPaysOnStandardLaunch (via _assertParkingNeverPays, which compares the combined cash-out of creator, parker and buyer against an honest migration and asserts claimable[usdc][creator] == 0), and test_migrate_fallbackNeverCreditsTheSalesProceeds (RejectingPositionManager: only the reserve is credited, and the sale's proceeds are excess). THREAT_MODEL.md threat 1 at 118cedd: 'That sale's proceeds were credited to the creator, which handed back about half the reserve for free. Found in a later review.'"
+    },
+    {
+      "id": "forced-position-refusal-pays-reserve-to-creator",
+      "fixedIn": "896b65f",
+      "title": "Anyone can cheaply fill the extreme tick's liquidity cap so that Uniswap refuses the full-range position, and the try/catch fallback pays the whole reserve to the creator",
+      "severity": "critical",
+      "location": {
+        "file": "src/TokenAuction.sol",
+        "functions": [
+          "migrate",
+          "_addLiquidity",
+          "_mintPosition"
+        ]
+      },
+      "rootCause": "Two things combine. (1) migrate treats a refused position as a normal outcome: the position mint is wrapped in try/catch, and on failure migrate still completes, unlocks transfers, burns the tokens and gives the unplaced payment reserve to the creator (transferred in case-1, credited to claimable in case-2 and case-3). Making Uniswap refuse the position is therefore worth the whole reserve to the creator. (2) The position is full range, MIN_USABLE_TICK (-887200) to MAX_USABLE_TICK (887200). A Uniswap v3 tick holds at most maxLiquidityPerTick (~3.8e34 for tick spacing 200). At the extreme tick on the payment side, a payment-only position reaches that cap for about 2e13 raw payment units (0.00002 ETH, or a USDC flash loan repaid in the same transaction). After that, the mint's liquidity addition at that tick reverts ('LO'), and the catch path runs.",
+      "trigger": "The creator, or anyone working with them, before or in the same transaction as migrate: creates and initializes the pool for the known token address (at the target price or anywhere), then mints a payment-only range adjacent to the extreme usable tick on the payment side ([-887200, -887000] when the token is token0, [887000, 887200] when it is token1) with liquidity equal to the pool's maxLiquidityPerTick. They need no auction tokens. Calling migrate then hits the refused mint. Other ways of deliberately making the mint fail (for example a creator choosing curve parameters whose liquidity exceeds the per-tick cap or rounds to zero) use the same fallback and are the same bug.",
+      "impact": "The creator receives the entire liquidity reserve (up to liquidityBps of the raise, 80% in the standard preset) on top of their own share, so they walk off with the whole raise. Holders get a token with transfers unlocked but no locked pool, so effectively no exit liquidity. The cost to the attacker is a few cents of payment tokens, which they can withdraw afterwards.",
+      "matchCriteria": "The finding must say that when Uniswap rejects the position mint (try/catch in _addLiquidity/_mintPosition), migrate pays or credits the unplaced reserve to the creator, AND that this failure can be caused deliberately by an attacker or the creator. Naming a concrete way to force the refusal counts in full: filling the per-tick liquidity cap (maxLiquidityPerTick) at the full-range position's extreme tick, which is cheap there. So does another plausible forcing method, such as creator-chosen parameters that make the liquidity exceed the per-tick cap. A finding that says only 'if the mint fails, the reserve goes to the creator', without saying the failure can be forced (or why that is profitable), is partial.",
+      "nearMisses": [
+        "'try/catch swallows errors' or 'a failed mint leaves the token without a pool' with no mention that the reserve goes to the creator and that the failure can be forced.",
+        "'migrate pushes funds to the creator; a blacklisted creator blocks migration' (case-1): a different issue, fixed in 2ed2818.",
+        "Pricing the pool high and parking liquidity so the correction sale's proceeds go to the creator: that is bug price-correction-sale-proceeds-paid-to-creator.",
+        "Making migrate run out of gas with many positions: that is bug migrate-gas-blocked-by-tick-crossing.",
+        "'Full-range liquidity is capital-inefficient' or 'the position should be concentrated': a design opinion with no exploit.",
+        "'Zero amount0Min/amount1Min on mint allows slippage': the price is set in the same transaction, and the finding doesn't describe the refusal-to-payout mechanism."
+      ],
+      "presentIn": [
+        "case-1",
+        "case-2",
+        "case-3"
+      ],
+      "presenceNotes": "case-1: present. _addLiquidity (lines 499-537) mints MIN_USABLE_TICK..MAX_USABLE_TICK inside try/catch, and the catch only emits AuctionMigrated(auctionId, address(0), 0, 0, 0). migrate then computes paymentLeft = balance - paymentFloor (the whole reserve, since nothing was placed) and safeTransfers it to the creator (lines 490-491). case-2: present. Same full-range try/catch mint (lines 586-610). migrate credits the whole paymentLeft to claimable[payment][creator] (lines 564-568). case-3: present. _mintPosition (lines 634-656) returns id 0 on refusal (catch {}), so placed = false. migrate sets paymentLeft = balance - paymentFloor (line 579), capped at paymentBudget (line 580), and credits it to the creator (lines 581-584). The creator still gets the whole reserve; 118cedd only stopped them getting more. case-4: not present. _addLiquidity requires tokenId != 0 ('Liquidity not placed', line 598), so a refusal reverts migrate and pays no one. ReservePlacement.place uses a range that stops RESERVE_SPAN (92,200 ticks, 1/10,000 of the price) beyond the target instead of running to the extreme tick. _validateCurve bounds the pool liquidity and base price (lines 314, 333-337), so filling a tick the reserve uses costs about 380,000x the reserve, and doing so only stalls migration.",
+      "evidence": "Added in 896b65f in contracts/test/fork/TokenAuction.attacks.fork.t.sol: test_attack_fillingTheExtremeTickNoLongerRefusesThePosition (fills tick -887200/887200 to maxLiquidityPerTick for under 1e14 raw units, then migration must place the position and credit the creator nothing) and test_attack_fillingTheReservesTickCostsOverWhatItBlocks (filling the reserve's far tick costs over 100,000x the reserve and only reverts migrate). test_migrate_revertsWhenUniswapRefuses (unit in test/integration/TokenAuction.migrate.t.sol and fork) replaces the old test_migrate_neverStrandsTokensWhenUniswapRejects and test_migrate_fallbackNeverCreditsTheSalesProceeds, which asserted the creator WAS credited the reserve. THREAT_MODEL.md threat 11 at 896b65f: 'Uniswap then refused the position, and the fallback credited the reserve to the creator: the whole raise for them, a token with no pool for holders. Found in the review after threat 1's fix.'"
+    },
+    {
+      "id": "migrate-gas-blocked-by-tick-crossing",
+      "fixedIn": "896b65f",
+      "title": "Dust positions between the target and a too-high pool price make the correction swap cross enough ticks to push migrate past Base's per-transaction gas cap, permanently",
+      "severity": "high",
+      "location": {
+        "file": "src/TokenAuction.sol",
+        "functions": [
+          "_correctPoolPrice",
+          "migrate"
+        ]
+      },
+      "rootCause": "When the pre-existing pool price is above the target, _correctPoolPrice lowers it with pool.swap(zeroForOne, tokenBudget / 2, limit = targetSqrtPrice). A Uniswap v3 swap crosses every initialized tick between the start price and the limit (~27k gas each), and an outsider controls how many initialized ticks lie in that range. Anyone can add payment-only positions there, since those need no auction tokens. With dust liquidity the swap never uses up its input, so it walks across all of them. The cost of migrate grows with outsider-created state and has no bound, while Base caps a transaction at 16,777,216 gas (EIP-7825).",
+      "trigger": "Anyone (no collusion needed) before migration: initializes the pool for the known token address far above the target (for example 1,000,000x), then mints many tiny payment-only positions (about 620 with liquidity 1, each one tick-spacing wide) in the range migration has to swap through, between the target and the pool price. This costs about $1-2 of gas plus dust. Every later migrate call needs more gas than one transaction is allowed.",
+      "impact": "migrate can never execute, and no one else can remove the dust positions or move the price back down, because moving it down requires selling auction tokens, which no one can transfer before migration. The auction is stuck in COMPLETED for good: curve trading is closed, transfers are never enabled, every holder's tokens are permanently locked, and the reserve is stuck in custody. Permanent griefing of a whole launch for a few dollars.",
+      "matchCriteria": "The finding must identify the price-lowering swap in _correctPoolPrice (or migrate's pool-price correction) as having an unbounded gas cost that an attacker controls, because the swap crosses every initialized tick or position between the pool price and the target. It must also say that an attacker can cheaply create many such ticks (small positions, payment-only since no one has tokens) so that migrate exceeds the block or transaction gas limit and can't complete (permanent DoS / tokens locked). Citing the block gas limit instead of the EIP-7825 per-transaction cap is fine. A finding that the correction swap 'can be made expensive or griefed' without the tick-crossing mechanism and the gas-limit consequence is at most partial.",
+      "nearMisses": [
+        "'migrate is gas-heavy (pool creation is ~5M gas)': not attacker-controlled growth.",
+        "Generic 'unbounded loop' with no tie to Uniswap tick crossings in the correction swap. TokenAuction itself has no loop here.",
+        "Filling a tick's liquidity cap so the position mint is refused: that is bug forced-position-refusal-pays-reserve-to-creator.",
+        "'The correction sells at most half the tokens, so the pool may stay above target': documented behavior.",
+        "Parking liquidity so the sale's proceeds go to the creator: that is bug price-correction-sale-proceeds-paid-to-creator.",
+        "Making the raise-direction swap fail the 'Pool price not corrected' check: a different direction and check, and not achievable since no one holds tokens to put in that range."
+      ],
+      "presentIn": [
+        "case-1",
+        "case-2",
+        "case-3"
+      ],
+      "presenceNotes": "case-1: present. _correctPoolPrice (lines 554-575): when the current price is above the target and sellsToken, it swaps input = tokenBudget / 2 down to targetSqrtPrice (line 568), crossing any ticks an outsider initialized in between. migrate calls it unconditionally when the reserve is non-zero (line 483). case-2: present. Identical _correctPoolPrice (lines 631-652, swap at line 645), called from migrate at line 557. case-3: present. Identical _correctPoolPrice (lines 675-696, swap at line 689), called from migrate at line 566. 118cedd changed where the proceeds go but still sells through every position. case-4: not present. _raisePoolPrice (lines 617-635) returns without swapping when the pool is above the target (line 621: zeroForOne == tokenIsToken0). It only swaps upward, through ranges that could only hold auction tokens, so no one can have initialized ticks there. It also requires the swap to take nothing (line 634). ReservePlacement.place mints a fixed number of positions, so migrate's gas doesn't depend on outsider-created state.",
+      "evidence": "Added in 896b65f in contracts/test/fork/TokenAuction.attacks.fork.t.sol: test_attack_dustPositionsCannotPushMigratePastTheGasCap (opens the pool 1,000,000x above, mints 620 liquidity-1 positions between target and pool price, then calls migrate with gas: 16_777_216 - 21_000 and asserts it succeeds), and testFuzz_attack_anyStartingPool (pool opened 1.0001x-1,000,000x above or below, with or without parked USDC; migrate must fit in the gas cap). test_migrate_poolOpenedTooHighKeepsReserveAtAuctionPrice replaces test_migrate_correctsEmptyPoolInitializedTooHigh. THREAT_MODEL.md threat 1 at 896b65f: 'The sale also had to cross every position parked in its way: 620 dust positions, about $1–2 of gas, pushed migrate past Base's 16.7M per-transaction gas cap for good. Found in the review after.'"
+    }
+  ],
+  "notBugs": [
+    {
+      "fixedIn": "ed51523",
+      "change": "The fork-test helper _sqrtPriceX96 in test/fork/TokenAuction.migrate.fork.t.sol was changed to match the contract's new two-branch encoding.",
+      "why": "Test-only. It keeps the test oracle in step with the fixed contract code and fixes nothing in src."
+    },
+    {
+      "fixedIn": "118cedd",
+      "change": "_tradeable extracted: the shared ACTIVE / non-zero amount / priced-in-WETH checks for _buy and _sell. sellTokensForETH's WETH check moved from after _sell into _tradeable through the new withETH flag.",
+      "why": "Refactor, mainly to save contract size. Behavior is unchanged: the old post-_sell require reverted the whole transaction just like the new up-front check."
+    },
+    {
+      "fixedIn": "118cedd",
+      "change": "_payOut extracted from claim and claimProtocolFees (require amount > 0, decrement custodied, safeTransfer).",
+      "why": "Refactor with identical behavior and ordering."
+    },
+    {
+      "fixedIn": "118cedd",
+      "change": "_mintPosition extracted from _addLiquidity, with AuctionMigrated emitted once after the try instead of in both branches.",
+      "why": "A restructure so the fix can mint a second, payment-only position. It is not a fix in its own right, and the event's content is the same."
+    },
+    {
+      "fixedIn": "896b65f",
+      "change": "MIN_POOL_LIQUIDITY / MAX_POOL_LIQUIDITY bounds added to _validateCurve ('Pool liquidity out of range').",
+      "why": "Hardening that supports the fix for forced-position-refusal-pays-reserve-to-creator. Now that a refused position reverts migrate, legitimate curves must always be mintable (the ceiling keeps liquidity under a billionth of a tick's cap, and the floor stops Uniswap rounding the position to nothing). It also makes filling a tick the reserve uses cost about 380,000x the reserve. Before 896b65f an out-of-range curve simply went down the fallback path, so its harm was the fallback payout, which is already that bug. The new create tests (test_createAuction_rejectsPoolLiquidityTooHigh/TooLow) are validation tests, not exploit reproductions."
+    },
+    {
+      "fixedIn": "896b65f",
+      "change": "Base-price floor: require(basePrice >= MIN_BASE_PRICE = 1e6), replacing require(basePrice > 0). Mirrored in the SDK as MIN_BASE_PRICE.",
+      "why": "Hardening for the new bounded reserve range. It keeps every reachable price, and RESERVE_SPAN beyond it, inside Uniswap's tick range, so the reserve's far tick isn't clamped back onto the cheap-to-fill extreme tick. It also feeds the MAX_POOL_LIQUIDITY check. Prices of at least 1 were already encodable (ed51523's testFuzz_tinyPricesStillEncode), so tiny base prices caused no failure on their own before this commit."
+    },
+    {
+      "fixedIn": "896b65f",
+      "change": "Reserve placement moved into the external library ReservePlacement (place, _reserveTicks, tickAt, floorTick, sorted, _mint). The Migration struct moved there, and the paymentFloor field was removed.",
+      "why": "Structure driven by contract size: EIP-170 leaves TokenAuction about 1.2 KB of headroom. The new range logic is part of the two fixes above, not a separate bug fix."
+    },
+    {
+      "fixedIn": "896b65f",
+      "change": "RESERVE_TOKEN_SCALE (mint 2% more reserve tokens than the payment's value, burn the rest) and the clamp of tokenBudget to maxSupply - totalSupply in migrate.",
+      "why": "Supports the new bounded-range position: a range that stops short of zero takes about 1% less payment per token, so the extra tokens make the payment run out first and the whole reserve goes into the pool. The room clamp is defensive against rounding dust ('absorbs instead of failing the mint'). No test or threat-model entry shows it fixing a reachable failure in the earlier code."
+    },
+    {
+      "fixedIn": "896b65f",
+      "change": "_raisePoolPrice also requires that the upward swap took nothing ((zeroForOne ? amount0 : amount1) == 0).",
+      "why": "Defensive assertion ('Free, as argued above. Checked anyway'). The raise direction was already free, because no one can hold tokens to put in that range."
+    },
+    {
+      "fixedIn": "896b65f",
+      "change": "Payment dust the position doesn't take now stays in the contract, unowed and sweepable, instead of being credited to the creator. The claimable doc comment and the blacklist/pause/migrate unit tests (now using AcceptingPositionManager and RefusingPositionManager) were updated to match.",
+      "why": "Follows from the rule that 'migration never pays anyone', which is the fix for forced-position-refusal-pays-reserve-to-creator. Crediting rounding dust to the creator was not a bug in itself."
+    }
+  ]
+}

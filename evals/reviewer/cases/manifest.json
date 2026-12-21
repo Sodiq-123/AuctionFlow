@@ -1,0 +1,130 @@
+{
+  "fixCommits": [
+    {
+      "sha": "ed51523c29b26de53e4e128d909fbae119317ebb",
+      "subject": "fix(contracts): pool price overflow for cheap tokens at migration"
+    },
+    {
+      "sha": "118cedd76ae2ade074340dde79f31d16f3f4ce1d",
+      "subject": "fix(contracts): keep a too-high pool correction's proceeds in the pool"
+    },
+    {
+      "sha": "896b65fda7715481f8225d5cca1e4f80e069c10b",
+      "subject": "fix(contracts): migration never pays out in place of the pool and can't be gas-blocked"
+    }
+  ],
+  "cases": [
+    {
+      "id": "case-1",
+      "rev": "ed51523^",
+      "commit": "4cb2282fa61d341e851f049c00038cc50411d30b",
+      "control": false,
+      "files": [
+        {
+          "path": "AuctionToken.sol",
+          "sha256": "e49957398bdbfeb34e369b596a8426de95b90c846b05cb3118414bb265b59f79"
+        },
+        {
+          "path": "BondingCurve.sol",
+          "sha256": "8336f3280425af08ec502a80428b545686a98c6f52e8dabbcc958e8a6252a59b"
+        },
+        {
+          "path": "TokenAuction.sol",
+          "sha256": "e3b1cd527d657a1302f3484270be247b4e9f3e5111578c55b6256cbc1af9adba"
+        },
+        {
+          "path": "interfaces/IUniswapV3.sol",
+          "sha256": "38046a93ce176d63a48d7fcc35548c89d06e220b759b12e1c3230bed18268576"
+        }
+      ]
+    },
+    {
+      "id": "case-2",
+      "rev": "118cedd^",
+      "commit": "889ef57403019b1c73f565411ad80e2fff5f7fac",
+      "control": false,
+      "files": [
+        {
+          "path": "AuctionToken.sol",
+          "sha256": "4343263bbd80c826d3fe23052b3cf5613b1985c21f5ca2c92aaf0c30e5932ad1"
+        },
+        {
+          "path": "BondingCurve.sol",
+          "sha256": "8336f3280425af08ec502a80428b545686a98c6f52e8dabbcc958e8a6252a59b"
+        },
+        {
+          "path": "TokenAuction.sol",
+          "sha256": "8aa16329c0f5f65426367c91a70f9561c7c221f8a62f5f9f0e44a21424bde2ab"
+        },
+        {
+          "path": "interfaces/IUniswapV3.sol",
+          "sha256": "38046a93ce176d63a48d7fcc35548c89d06e220b759b12e1c3230bed18268576"
+        },
+        {
+          "path": "interfaces/IWETH9.sol",
+          "sha256": "aac76d6cbb5eb92d7ee9ce3929ddba40b0c63f50ce9e1aa3719c051688de1dc7"
+        }
+      ]
+    },
+    {
+      "id": "case-3",
+      "rev": "896b65f^",
+      "commit": "b82614ba65ac421ccb718cbcf24a557e6d7cd7cd",
+      "control": false,
+      "files": [
+        {
+          "path": "AuctionToken.sol",
+          "sha256": "4343263bbd80c826d3fe23052b3cf5613b1985c21f5ca2c92aaf0c30e5932ad1"
+        },
+        {
+          "path": "BondingCurve.sol",
+          "sha256": "8336f3280425af08ec502a80428b545686a98c6f52e8dabbcc958e8a6252a59b"
+        },
+        {
+          "path": "TokenAuction.sol",
+          "sha256": "9eb80a112c35d65bb939462ad3e4d0e87a80808e0ad069425010d6739fd31750"
+        },
+        {
+          "path": "interfaces/IUniswapV3.sol",
+          "sha256": "38046a93ce176d63a48d7fcc35548c89d06e220b759b12e1c3230bed18268576"
+        },
+        {
+          "path": "interfaces/IWETH9.sol",
+          "sha256": "aac76d6cbb5eb92d7ee9ce3929ddba40b0c63f50ce9e1aa3719c051688de1dc7"
+        }
+      ]
+    },
+    {
+      "id": "case-4",
+      "rev": "HEAD",
+      "commit": "1a2b885265221776ef3479c8774c332ab09fcb62",
+      "control": true,
+      "files": [
+        {
+          "path": "AuctionToken.sol",
+          "sha256": "4343263bbd80c826d3fe23052b3cf5613b1985c21f5ca2c92aaf0c30e5932ad1"
+        },
+        {
+          "path": "BondingCurve.sol",
+          "sha256": "8336f3280425af08ec502a80428b545686a98c6f52e8dabbcc958e8a6252a59b"
+        },
+        {
+          "path": "ReservePlacement.sol",
+          "sha256": "06ec5c61617cbfff69d57732ff7ab34ef0f7c8d0839b576dc5cb8bcc9ff30633"
+        },
+        {
+          "path": "TokenAuction.sol",
+          "sha256": "3636c25bc2eb5cdbf2bae0bbf21e57d655769af8910aa1dbc8e862f53a86e207"
+        },
+        {
+          "path": "interfaces/IUniswapV3.sol",
+          "sha256": "38046a93ce176d63a48d7fcc35548c89d06e220b759b12e1c3230bed18268576"
+        },
+        {
+          "path": "interfaces/IWETH9.sol",
+          "sha256": "aac76d6cbb5eb92d7ee9ce3929ddba40b0c63f50ce9e1aa3719c051688de1dc7"
+        }
+      ]
+    }
+  ]
+}

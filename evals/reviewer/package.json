@@ -1,0 +1,26 @@
+{
+  "name": "auctionflow-reviewer-eval",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Measures whether an AI code reviewer catches the real bugs fixed in this repo's contracts",
+  "type": "module",
+  "scripts": {
+    "prepare-cases": "tsx src/prepare-cases.ts",
+    "eval": "tsx src/run.ts",
+    "judge:selftest": "tsx src/judge-selftest.ts",
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
