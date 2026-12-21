@@ -39,7 +39,8 @@ library ReservePlacement {
 
     /// @notice Add the reserve to the pool, never selling tokens below the
     ///         auction price or buying them above it. Returns the position
-    ///         holding the payment, or id 0 if Uniswap refused it.
+    ///         holding the payment, or id 0 if Uniswap refused it, and a
+    ///         separate position holding the tokens, or id 0 if there is none.
     /// @dev    If the pool is at the target price, that is one position from
     ///         RESERVE_SPAN below the price out to the end of the token side.
     ///         If it was opened above the target (see
@@ -47,25 +48,45 @@ library ReservePlacement {
     ///         ending at the target and the tokens in one starting above the
     ///         pool's price. The token one is optional and skipped if Uniswap
     ///         refuses it, which only burns tokens no one could buy cheaply.
+    ///         It earns trading fees like the other, so its id is returned
+    ///         for TokenAuction to collect them.
     ///
     ///         Ticks: a range wholly below the pool's tick holds only token1,
     ///         wholly above it only token0. When the token is token1 its price
     ///         rises as the tick falls, so every range is mirrored.
     function place(INonfungiblePositionManager positionManager, Migration memory m, uint256 tokens, uint256 payment)
         external
-        returns (uint256 tokenId, uint256 usedToken, uint256 usedPayment)
+        returns (uint256 tokenId, uint256 tokenSideId, uint256 usedToken, uint256 usedPayment)
     {
-        (int24 edge, int24 far) = _reserveTicks(m);
         (uint160 sqrtP, int24 tick,,,,,) = IUniswapV3Pool(m.pool).slot0();
         if (sqrtP == m.targetSqrtPrice) {
-            (int24 lower, int24 upper) = m.tokenIsToken0 ? (far, MAX_USABLE_TICK) : (MIN_USABLE_TICK, far);
-            return _mint(positionManager, m, lower, upper, tokens, payment);
+            (tokenId, usedToken, usedPayment) = _placeWhole(positionManager, m, tokens, payment);
+            return (tokenId, 0, usedToken, usedPayment);
         }
-        (int24 lo, int24 hi) = m.tokenIsToken0 ? (far, edge) : (edge, far);
+        int24 lo;
+        int24 hi;
+        {
+            // Scoped to keep the stack shallow.
+            (int24 edge, int24 far) = _reserveTicks(m);
+            (lo, hi) = m.tokenIsToken0 ? (far, edge) : (edge, far);
+        }
         (tokenId,, usedPayment) = _mint(positionManager, m, lo, hi, 0, payment);
         tick = floorTick(tick);
         (lo, hi) = m.tokenIsToken0 ? (tick + 200, MAX_USABLE_TICK) : (MIN_USABLE_TICK, tick);
-        if (lo < hi) (, usedToken,) = _mint(positionManager, m, lo, hi, tokens, 0);
+        if (lo < hi) (tokenSideId, usedToken,) = _mint(positionManager, m, lo, hi, tokens, 0);
+    }
+
+    /// @dev The pool is at the target: one position holds the whole reserve.
+    ///      Separate from `place` to keep its stack shallow.
+    function _placeWhole(
+        INonfungiblePositionManager positionManager,
+        Migration memory m,
+        uint256 tokens,
+        uint256 payment
+    ) private returns (uint256 tokenId, uint256 usedToken, uint256 usedPayment) {
+        (, int24 far) = _reserveTicks(m);
+        (int24 lower, int24 upper) = m.tokenIsToken0 ? (far, MAX_USABLE_TICK) : (MIN_USABLE_TICK, far);
+        return _mint(positionManager, m, lower, upper, tokens, payment);
     }
 
     /// @dev The reserve's two ends: `edge` at the target's tick, pushed past

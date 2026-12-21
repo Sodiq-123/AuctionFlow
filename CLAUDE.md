@@ -28,7 +28,7 @@ pnpm typecheck
 
 ## Hard limits
 
-- **Contract size (EIP-170).** TokenAuction is about 1.2 KB under the 24,576-byte limit. That's why reserve placement is an external library. Check `--sizes` after any contract change.
+- **Contract size (EIP-170).** TokenAuction is about 1 KB under the 24,576-byte limit. That's why reserve placement is an external library. Check `--sizes` after any contract change.
 - **Gas per transaction.** Base caps a transaction at 16,777,216 gas (EIP-7825). Nothing an outsider can grow, such as positions in a pool, may make `migrate` loop or cost more. That was a real bug.
 - **The ABI is shared.** A change to an event or function signature breaks the SDK, the indexer and the web app. Update all three in the same change.
 - **When a deployment address changes,** update all of these together:

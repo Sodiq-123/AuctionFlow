@@ -143,8 +143,14 @@ contract TokenAuction is ReentrancyGuard, Ownable2Step, Pausable, IUniswapV3Swap
 
     /// @notice The Uniswap position NFT holding each auction's liquidity. This
     ///         contract keeps it forever, so the liquidity is permanently locked.
+    ///         If the pool was opened above the auction price, it holds only
+    ///         the payment and a second position holds the tokens.
     mapping(uint256 => uint256) public positionId;
     mapping(uint256 => address) public poolOf;
+
+    /// @dev That second position, kept forever like the first, or zero. Only
+    ///      `collectFees` needs it.
+    mapping(uint256 => uint256) private _tokenPositionId;
 
     /// @dev Set only for the duration of a price-correction swap, so the swap
     ///      callback can be authenticated.
@@ -593,10 +599,11 @@ contract TokenAuction is ReentrancyGuard, Ownable2Step, Pausable, IUniswapV3Swap
         IERC20(address(m.token)).forceApprove(address(positionManager), tokens);
         m.payment.forceApprove(address(positionManager), payment);
 
-        (uint256 tokenId, uint256 usedToken, uint256 usedPayment) =
+        (uint256 tokenId, uint256 tokenSideId, uint256 usedToken, uint256 usedPayment) =
             ReservePlacement.place(positionManager, m, tokens, payment);
         require(tokenId != 0, "Liquidity not placed");
         positionId[auctionId] = tokenId;
+        _tokenPositionId[auctionId] = tokenSideId;
         poolOf[auctionId] = m.pool;
         emit AuctionMigrated(auctionId, m.pool, tokenId, usedToken, usedPayment);
 
@@ -649,14 +656,22 @@ contract TokenAuction is ReentrancyGuard, Ownable2Step, Pausable, IUniswapV3Swap
         AuctionData storage auction = auctions[auctionId];
         require(auction.state == AuctionState.MIGRATED && positionId[auctionId] != 0, "No position");
 
-        (uint256 a0, uint256 a1) = positionManager.collect(
-            INonfungiblePositionManager.CollectParams({
-                tokenId: positionId[auctionId],
-                recipient: address(this),
-                amount0Max: type(uint128).max,
-                amount1Max: type(uint128).max
-            })
-        );
+        // At most two positions, both minted at migration: the cost is fixed.
+        uint256[2] memory ids = [positionId[auctionId], _tokenPositionId[auctionId]];
+        uint256 a0;
+        uint256 a1;
+        for (uint256 i; i < 2 && ids[i] != 0; ++i) {
+            (uint256 c0, uint256 c1) = positionManager.collect(
+                INonfungiblePositionManager.CollectParams({
+                    tokenId: ids[i],
+                    recipient: address(this),
+                    amount0Max: type(uint128).max,
+                    amount1Max: type(uint128).max
+                })
+            );
+            a0 += c0;
+            a1 += c1;
+        }
         bool tokenIsToken0 = address(auction.config.token) < address(auction.config.paymentToken);
         (tokenFees, paymentFees) = tokenIsToken0 ? (a0, a1) : (a1, a0);
 

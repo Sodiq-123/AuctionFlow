@@ -589,6 +589,38 @@ abstract contract MigrateForkBase is Test {
         assertEq(token.balanceOf(feeRecipient), protocolTokens, "protocol claimed token fees");
         assertEq(token.balanceOf(address(auction)), 0);
     }
+
+    /// With the pool opened above the auction price, the reserve's tokens sit
+    /// in a second position above the pool's price. Its trading fees were once
+    /// never collected: only the payment position was recorded.
+    function test_collectFees_includesTokenPositionWhenPoolOpenedTooHigh() public {
+        (uint256 id, AuctionToken token) = _create();
+        _preInitialize(token, BASE_PRICE * 1_000);
+        _fill(id);
+        auction.migrate(id);
+        IUniswapV3Pool pool = IUniswapV3Pool(auction.poolOf(id));
+        (address t0, address t1) = _sorted(token);
+        bool tokenIsToken0 = _tokenIsToken0(token);
+
+        // The payment position ends at the auction price, far below the
+        // pool's, so the token position is the only liquidity a buy reaches
+        // and earns the whole 1% fee. Selling back earns a fee in tokens.
+        swapper.swap(pool, t0, t1, !tokenIsToken0, 1e6); // buy with 1 USDC
+        uint256 bought = token.balanceOf(address(swapper));
+        swapper.swap(pool, t0, t1, tokenIsToken0, bought); // sell it all back
+        (uint256 tokenFees, uint256 paymentFees) = auction.collectFees(id);
+
+        assertApproxEqAbs(paymentFees, 1e6 / 100, 1, "the buy's fee is collected");
+        assertApproxEqAbs(tokenFees, bought / 100, 1, "the sale's fee is collected");
+        uint256 protocolShare = (paymentFees * LP_FEE_SHARE_BPS) / 10_000;
+        assertEq(auction.claimable(address(usdc), creator), paymentFees - protocolShare, "creator credited");
+        assertLe(usdc.balanceOf(address(auction)) - auction.custodied(address(usdc)), 2, "custody covers it");
+        assertEq(token.balanceOf(address(auction)), auction.custodied(address(token)), "token fees custodied");
+
+        // A second collection finds nothing new.
+        (tokenFees, paymentFees) = auction.collectFees(id);
+        assertEq(tokenFees + paymentFees, 0, "nothing collected twice");
+    }
 }
 
 /// Payment token sorts first: the auction token is token1.
