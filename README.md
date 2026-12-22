@@ -188,10 +188,12 @@ The migration tests in `test/fork/` run against real Uniswap v3 on a fork of Bas
 
 ```bash
 cd contracts
-cp .env.example .env   # fill in PRIVATE_KEY, BASE_SEPOLIA_RPC_URL, FEE_RECIPIENT
+cp .env.example .env   # fill in BASE_SEPOLIA_RPC_URL, FEE_RECIPIENT, ETHERSCAN_API_KEY
+cast wallet import deployer --interactive   # once: stores the key encrypted, behind a password
 
 NEW_OWNER=<your Safe> forge script script/Deploy.s.sol \
   --rpc-url $BASE_SEPOLIA_RPC_URL \
+  --account deployer \
   --broadcast \
   --verify
 ```
@@ -440,7 +442,7 @@ This means early buyers pay less; later buyers pay more. The off-chain SDK calcu
 | `contracts-test.yml` | PR touching `contracts/` | `forge test -vvv` |
 | `sdk-test.yml` | PR touching `sdk/` | Type check + vitest + build |
 | `indexer-test.yml` | PR touching `indexer/` | TypeScript type check |
-| `web-test.yml` | PR touching `web/` or `sdk/` | Type check + production build + Docker image |
+| `web-test.yml` | PR touching `web/` or `sdk/` | Type check + tests + production build + Docker image |
 | `sdk-release.yml` | Tag `sdk-v*` | Build + test + publish to npm |
 
 ### Dependency advisories
@@ -448,9 +450,10 @@ This means early buyers pay less; later buyers pay more. The off-chain SDK calcu
 `pnpm audit --prod` reports some advisories that are accepted rather than fixed:
 
 - **kysely, drizzle-orm, @graphql-tools/utils**, pinned by Ponder (the indexer). The kysely flaws are in its MySQL and SQLite dialects and in JSON paths built from user input; Ponder uses Postgres and builds its own queries. The drizzle flaw needs attacker-chosen SQL identifiers; Ponder's come from the schema. The graphql-tools flaws are in gateway and incremental-delivery result merging, which the indexer doesn't use. Their fixes are major upgrades inside Ponder, so they wait for a Ponder release.
+- **glob, minimatch, @hono/node-server**, also pinned by Ponder. Ponder's glob patterns come from its own configuration, and the indexer doesn't serve static files, the feature the node-server flaw is in. Their fixes are major upgrades too.
 - **zod 3.x**, used by WalletConnect's modal in the browser. The flaw exhausts memory when validating a huge attacker-supplied array; in the browser the worst case is a user's own tab crashing.
 
-Patched releases that stay within what Ponder expects are forced with `overrides` in `pnpm-workspace.yaml` (`@hono/node-server`, `vite`, `@fastify/busboy`, `esbuild`).
+Patched releases that stay within what Ponder expects are forced with `overrides` in `pnpm-workspace.yaml` (`@hono/node-server`, `vite`, `@fastify/busboy`, `esbuild`, `cross-spawn`, `semver`, `ws`).
 
 ### Releasing the SDK
 

@@ -9,11 +9,17 @@ import "../src/TokenAuction.sol";
 /// `acceptOwnership`. Foundry first deploys the ReservePlacement library
 /// (CREATE2) and links TokenAuction to it.
 ///
-/// Env: PRIVATE_KEY, FEE_RECIPIENT; optional DEFAULT_FEE_BPS (default 100),
+/// Env: FEE_RECIPIENT; optional DEFAULT_FEE_BPS (default 100),
 /// LP_FEE_SHARE_BPS (default 2000), NEW_OWNER.
+///
+/// Signs with the wallet given on the command line: `--account <name>` for an
+/// encrypted Foundry keystore, or `--ledger`. PRIVATE_KEY still works on
+/// testnets, and is refused on Base: a key in a plaintext file is one leak
+/// away from owning the deployment.
 contract Deploy is Script {
     function run() external {
-        uint256 deployerKey = vm.envUint("PRIVATE_KEY");
+        uint256 deployerKey = vm.envOr("PRIVATE_KEY", uint256(0));
+        require(deployerKey == 0 || block.chainid != 8453, "Unset PRIVATE_KEY; use --account or --ledger");
         address feeRecipient = vm.envAddress("FEE_RECIPIENT");
         uint256 feeBps = vm.envOr("DEFAULT_FEE_BPS", uint256(100));
         uint256 lpFeeShareBps = vm.envOr("LP_FEE_SHARE_BPS", uint256(2000));
@@ -23,7 +29,8 @@ contract Deploy is Script {
         address usdc = _usdc();
         address weth = _weth();
 
-        vm.startBroadcast(deployerKey);
+        if (deployerKey == 0) vm.startBroadcast();
+        else vm.startBroadcast(deployerKey);
         TokenAuction auction = new TokenAuction(feeRecipient, feeBps, positionManager, IWETH9(weth));
         auction.setDefaultLpFeeShareBps(lpFeeShareBps);
         if (usdc != address(0)) auction.setPaymentTokenAllowed(usdc, true);
