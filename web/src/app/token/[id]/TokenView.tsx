@@ -9,6 +9,8 @@ import { readSdk } from "@/lib/sdk";
 import { fetchAuction, fetchHolders, fetchPriceHistory, fetchTrades } from "@/lib/indexer";
 import { useTokenMetadata } from "@/lib/metadata";
 import { useEthUsd, toUsd } from "@/lib/prices";
+import { useCustomTerms } from "@/lib/queries";
+import { bpsPercent } from "@/lib/terms";
 import { explorerUrl, isWeth, paymentLabel } from "@/lib/config";
 import { formatAmount, formatPercent, formatUsd, marketCap, percentLabel, progressPercent, shortAddress, timeAgo } from "@/lib/format";
 import { CoinFrame, CurrencyBadge, EmptyState, Pill, Progress, Skeleton } from "@/components/ui";
@@ -41,6 +43,7 @@ export function TokenView({ id }: { id: string }) {
   const { data: holders } = useQuery({ queryKey: ["holders", id], queryFn: () => fetchHolders(id), enabled: validId, refetchInterval: 15_000 });
   const { data: paused } = useQuery({ queryKey: ["paused"], queryFn: () => readSdk.isPaused(), refetchInterval: 30_000 });
   const { data: meta } = useTokenMetadata(row?.metadataUri);
+  const custom = useCustomTerms(row);
 
   if (!validId || (!isLoading && (!auction || auction.token === zeroAddress))) {
     return (
@@ -134,6 +137,12 @@ export function TokenView({ id }: { id: string }) {
           <Check ok={creatorPct < CONCENTRATION_PERCENT}>
             The creator holds {formatPercent(creatorPct)} of the coins{creatorPct >= CONCENTRATION_PERCENT ? ". If they sell, the price drops." : "."}
           </Check>
+          {custom && (
+            <Check ok={false}>
+              This coin&apos;s rules differ from today&apos;s standard launch. {bpsPercent(auction.liquidityBps)} of the raise goes to the pool and{" "}
+              {bpsPercent(10_000n - auction.liquidityBps)} to the creator. See About.
+            </Check>
+          )}
           <Check ok={false}>Anyone can launch a coin. Most lose value.</Check>
         </section>
       </aside>

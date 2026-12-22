@@ -9,6 +9,7 @@ import { chain, explorerUrl, isWeth, uniswap } from "@/lib/config";
 import { readSdk, writeSdk } from "@/lib/sdk";
 import { useTx, type TxStep } from "@/lib/tx";
 import { formatToken } from "@/lib/format";
+import { bpsPercent } from "@/lib/terms";
 import { quoteCall, swapCall, uniswapUrl } from "@/lib/uniswap";
 import { SignInSheet } from "../Wallet";
 import { SlippageSetting, TxStatusView } from "../TxStatus";
@@ -191,7 +192,7 @@ export function UniswapTrade({ auction, symbol, payment }: { auction: AuctionDat
         {busy && (status.state === "signing" || status.state === "confirming") ? `${status.label}…` : label}
       </button>
       <TxStatusView status={status} onRetry={submit} doneText={side === "buy" ? `You bought ${symbol}.` : `Sold. ${payment.label} is in your wallet.`} />
-      <p className="text-[13px] leading-snug text-muted">The pool&apos;s 1% fee is shared: 80% to the creator, 20% to AuctionFlow.</p>
+      <p className="text-[13px] leading-snug text-muted">The pool&apos;s 1% fee is shared: {bpsPercent(10_000n - auction.lpFeeShareBps)} to the creator, {bpsPercent(auction.lpFeeShareBps)} to AuctionFlow.</p>
       <SignInSheet open={signIn} onClose={() => setSignIn(false)} />
     </section>
   );
@@ -242,7 +243,7 @@ export function Payouts({ auction, symbol, payment, compact = false }: { auction
       {!compact && <h2 className="text-base font-extrabold">Yours to take</h2>}
       {canWithdraw && (
         <PayoutRow
-          title="Your 20% of the raise"
+          title={`Your ${bpsPercent(10_000n - auction.liquidityBps)} of the raise`}
           amount={`${formatToken(creatorShare, payment.decimals)} ${payment.label}`}
           action="Withdraw"
           disabled={!sdk || busy}
@@ -300,8 +301,8 @@ export function CollectFees({ auction }: { auction: AuctionData }) {
     <section className="card flex flex-col gap-3 p-5">
       <h2 className="text-base font-extrabold">Pool fees</h2>
       <p className="text-sm leading-relaxed text-muted">
-        Every Uniswap trade pays a 1% fee into the locked position. Collecting moves it out: 80% to the creator to claim, 20% to
-        AuctionFlow. Anyone can collect.
+        Every Uniswap trade pays a 1% fee into the locked position. Collecting moves it out:{" "}
+        {bpsPercent(10_000n - auction.lpFeeShareBps)} to the creator to claim, {bpsPercent(auction.lpFeeShareBps)} to AuctionFlow. Anyone can collect.
       </p>
       <button
         onClick={() => run([{ label: "Collect fees", send: () => writeSdk(walletClient!).collectFees(auction.id) }])}

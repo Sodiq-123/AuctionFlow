@@ -7,6 +7,7 @@
     "build": "pnpm --filter auctionflow-sdk build",
     "test:contracts": "forge test --root contracts",
     "test:sdk": "pnpm --filter auctionflow-sdk test",
+    "test:web": "tsx --tsconfig web/tsconfig.json --test web/test/*.test.ts",
     "typecheck": "pnpm --filter auctionflow-sdk exec tsc --noEmit && pnpm --filter auctionflow-indexer exec tsc --noEmit && pnpm --filter auctionflow-web exec tsc --noEmit",
     "dev:indexer": "pnpm --filter auctionflow-indexer dev",
     "dev:web": "pnpm --filter auctionflow-web dev"

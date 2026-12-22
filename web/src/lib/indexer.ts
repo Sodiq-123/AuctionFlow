@@ -1,6 +1,8 @@
 // Queries the indexer's GraphQL API through this app's /indexer route, so the
 // browser never needs to reach the indexer directly.
 
+import { isAddress } from "viem";
+
 export type AuctionState = "ACTIVE" | "COMPLETED" | "MIGRATED";
 
 export type AuctionRow = {
@@ -71,10 +73,59 @@ const AUCTION_FIELDS = `
 `;
 const TRADE_FIELDS = "id auctionId trader side venue amount value timestamp transactionHash";
 
+/**
+ * The feed, newest first. Launching costs only gas, so the newest coins alone
+ * could all be spam: coins people traded and coins that graduated are asked
+ * for separately, where new launches can't push them out.
+ */
 export async function fetchAuctions(): Promise<AuctionRow[]> {
-  const data = await gql<{ auctions: { items: AuctionRow[] } }>(`{
-    auctions(orderBy: "createdAt", orderDirection: "desc", limit: 500) { items { ${AUCTION_FIELDS} } }
+  const data = await gql<Record<"newest" | "traded" | "graduated", { items: AuctionRow[] }>>(`{
+    newest: auctions(orderBy: "createdAt", orderDirection: "desc", limit: 200) { items { ${AUCTION_FIELDS} } }
+    traded: auctions(where: { tradeCount_gt: 0 }, orderBy: "lastTradeAt", orderDirection: "desc", limit: 200) { items { ${AUCTION_FIELDS} } }
+    graduated: auctions(where: { state: "MIGRATED" }, orderBy: "migratedAt", orderDirection: "desc", limit: 200) { items { ${AUCTION_FIELDS} } }
   }`);
+  const byId = new Map([...data.newest.items, ...data.traded.items, ...data.graduated.items].map((a) => [a.id, a]));
+  return [...byId.values()].sort((x, y) => Number(y.createdAt) - Number(x.createdAt));
+}
+
+/** Coins by id, however old. In batches that fit the /indexer route's size limit. */
+export async function fetchAuctionsById(ids: string[]): Promise<AuctionRow[]> {
+  const unique = [...new Set(ids)];
+  const batches: string[][] = [];
+  for (let i = 0; i < unique.length; i += 400) batches.push(unique.slice(i, i + 400));
+  const pages = await Promise.all(
+    batches.map((batch) =>
+      gql<{ auctions: { items: AuctionRow[] } }>(
+        `query ($ids: [String]) { auctions(where: { id_in: $ids }, limit: 400) { items { ${AUCTION_FIELDS} } } }`,
+        { ids: batch }
+      )
+    )
+  );
+  return pages.flatMap((page) => page.auctions.items);
+}
+
+/** Coins a wallet launched, newest first. */
+export async function fetchAuctionsByCreator(creator: string): Promise<AuctionRow[]> {
+  const data = await gql<{ auctions: { items: AuctionRow[] } }>(
+    `query ($creator: String!) {
+      auctions(where: { creator: $creator }, orderBy: "createdAt", orderDirection: "desc", limit: 500) { items { ${AUCTION_FIELDS} } }
+    }`,
+    { creator: creator.toLowerCase() }
+  );
+  return data.auctions.items;
+}
+
+/** Coins whose name or symbol contains `text`, or whose token or creator address is `text`. */
+export async function searchAuctions(text: string): Promise<AuctionRow[]> {
+  const where = isAddress(text, { strict: false })
+    ? "{ OR: [{ tokenAddress: $q }, { creator: $q }] }"
+    : "{ OR: [{ name_contains_nocase: $q }, { symbol_contains_nocase: $q }] }";
+  const data = await gql<{ auctions: { items: AuctionRow[] } }>(
+    `query ($q: String!) {
+      auctions(where: ${where}, orderBy: "createdAt", orderDirection: "desc", limit: 200) { items { ${AUCTION_FIELDS} } }
+    }`,
+    { q: text.toLowerCase() }
+  );
   return data.auctions.items;
 }
 
@@ -141,22 +192,36 @@ export async function fetchHolders(auctionId: string): Promise<HoldingRow[]> {
   return data.holdings.items;
 }
 
-/** Every token a wallet holds. */
+/**
+ * Every token a wallet holds. Migrated coins can be sent to anyone, so junk
+ * could fill one page; the page cap only stops an endless loop.
+ */
 export async function fetchHoldings(holder: string): Promise<HoldingRow[]> {
-  const data = await gql<{ holdings: { items: HoldingRow[] } }>(
-    `query ($holder: String!) {
-      holdings(where: { holder: $holder, balance_gt: "0" }, limit: 200) { items { auctionId tokenAddress holder balance } }
-    }`,
-    { holder: holder.toLowerCase() }
-  );
-  return data.holdings.items;
+  type Page = { holdings: { items: HoldingRow[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } } };
+  const rows: HoldingRow[] = [];
+  let after: string | null = null;
+  for (let page = 0; page < 10; page++) {
+    const data: Page = await gql<Page>(
+      `query ($holder: String!, $after: String) {
+        holdings(where: { holder: $holder, balance_gt: "0" }, limit: 1000, after: $after) {
+          items { auctionId tokenAddress holder balance }
+          pageInfo { hasNextPage endCursor }
+        }
+      }`,
+      { holder: holder.toLowerCase(), after }
+    );
+    rows.push(...data.holdings.items);
+    if (!data.holdings.pageInfo.hasNextPage) break;
+    after = data.holdings.pageInfo.endCursor;
+  }
+  return rows;
 }
 
 /** Trading volume per auction over the last `hours`, in payment units. */
 export async function fetchRecentVolume(hours = 24): Promise<Map<string, bigint>> {
   const since = Math.floor(Date.now() / 3_600_000) - hours + 1;
   const data = await gql<{ volumeHours: { items: { auctionId: string; volume: string }[] } }>(
-    `query ($since: BigInt!) { volumeHours(where: { hour_gte: $since }, limit: 1000) { items { auctionId volume } } }`,
+    `query ($since: BigInt!) { volumeHours(where: { hour_gte: $since }, orderBy: "volume", orderDirection: "desc", limit: 1000) { items { auctionId volume } } }`,
     { since: since.toString() }
   );
   const totals = new Map<string, bigint>();

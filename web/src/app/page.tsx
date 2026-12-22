@@ -5,12 +5,13 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import { formatUnits } from "viem";
 import type { AuctionRow } from "@/lib/indexer";
-import { useAuctions, useRecentVolume } from "@/lib/queries";
+import { useAuctions, useAuctionSearch, useRecentVolume } from "@/lib/queries";
 import { useEthUsd, toUsd } from "@/lib/prices";
 import { isTestnet, paymentLabel } from "@/lib/config";
 import { formatAmount, formatUsd, marketCap, percentLabel, progressPercent } from "@/lib/format";
 import { useTokenMetadata } from "@/lib/metadata";
 import { TokenCard } from "@/components/TokenCard";
+import { CoinBoundary } from "@/components/CoinBoundary";
 import { Coin3D } from "@/components/Coin3D";
 import { CoinFrame, EmptyState, Progress, Skeleton, useMounted } from "@/components/ui";
 
@@ -27,6 +28,9 @@ const TABS: { id: Tab; label: string }[] = [
 /** "About to graduate" starts here. */
 const GRADUATING_PERCENT = 75;
 
+/** Cards shown before "Show more". */
+const PAGE_SIZE = 48;
+
 export default function HomePage() {
   return (
     <Suspense>
@@ -39,13 +43,17 @@ function Home() {
   const query = (useSearchParams().get("q") ?? "").trim();
   const mounted = useMounted();
   const feed = useAuctions();
-  const auctions = mounted ? feed.data : undefined;
-  const isLoading = !mounted || feed.isLoading;
-  const { error, refetch } = feed;
+  // Searching asks the indexer, so it finds coins too old for the feed.
+  const search = useAuctionSearch(query);
+  const source = query ? search : feed;
+  const auctions = mounted ? source.data : undefined;
+  const isLoading = !mounted || source.isLoading;
+  const { error, refetch } = source;
   const { data: volume } = useRecentVolume();
   const ethUsd = useEthUsd();
   const [tab, setTab] = useState<Tab>("new");
   const [sort, setSort] = useState<Sort>("newest");
+  const [shown, setShown] = useState(PAGE_SIZE);
 
   const percent = (a: AuctionRow) => (a.state === "ACTIVE" ? progressPercent(a.totalRaised, a.maxRaise) : 100);
   const usdOf = (a: AuctionRow, amount: bigint) =>
@@ -57,14 +65,7 @@ function Home() {
 
   let list = auctions ?? [];
   if (query) {
-    const q = query.toLowerCase();
-    list = list.filter(
-      (a) =>
-        a.name.toLowerCase().includes(q) ||
-        a.symbol.toLowerCase().includes(q) ||
-        a.tokenAddress.toLowerCase() === q ||
-        a.creator.toLowerCase() === q
-    );
+    // Already filtered by the indexer.
   } else if (tab === "trending") {
     list = list
       .filter((a) => (volume?.get(a.id) ?? 0n) > 0n)
@@ -98,7 +99,10 @@ function Home() {
                 key={t.id}
                 role="tab"
                 aria-selected={tab === t.id}
-                onClick={() => setTab(t.id)}
+                onClick={() => {
+                  setTab(t.id);
+                  setShown(PAGE_SIZE);
+                }}
                 className={`btn h-11 shrink-0 px-4 [--edge:4px] ${tab === t.id ? "btn-ink" : "btn-white"}`}
               >
                 {t.label}
@@ -155,12 +159,21 @@ function Home() {
       ) : list.length === 0 ? (
         <EmptyFeed query={query} tab={tab} hasAny={(auctions?.length ?? 0) > 0} />
       ) : (
-        <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
-          {list.map((a) => (
-            <TokenCard key={a.id} auction={a} ethUsd={ethUsd} />
-          ))}
-          {!query && tab === "new" && <CreateCard />}
-        </div>
+        <>
+          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
+            {list.slice(0, shown).map((a) => (
+              <CoinBoundary key={a.id}>
+                <TokenCard auction={a} ethUsd={ethUsd} />
+              </CoinBoundary>
+            ))}
+            {!query && tab === "new" && <CreateCard />}
+          </div>
+          {list.length > shown && (
+            <button onClick={() => setShown(shown + PAGE_SIZE)} className="btn btn-white h-12 self-center px-6">
+              Show more
+            </button>
+          )}
+        </>
       )}
     </div>
   );
@@ -243,7 +256,11 @@ function Hero({ leader, ethUsd }: { leader?: AuctionRow; ethUsd?: number }) {
         <Coin3D size={88} color="sun" className="absolute bottom-10 left-0 -rotate-[26deg]" />
         <Coin3D size={66} color="violet" className="absolute top-48 right-2 rotate-[8deg]" />
       </div>
-      {leader && <LeaderSticker auction={leader} ethUsd={ethUsd} />}
+      {leader && (
+        <CoinBoundary>
+          <LeaderSticker auction={leader} ethUsd={ethUsd} />
+        </CoinBoundary>
+      )}
     </section>
   );
 }

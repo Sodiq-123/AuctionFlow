@@ -7,8 +7,9 @@ import { useQuery } from "@tanstack/react-query";
 import { parseEventLogs, type Address } from "viem";
 import { useAccount, useSwitchChain, useWalletClient } from "wagmi";
 import { maxBuyable, spotPrice, tokenAuctionAbi, type LaunchPreset } from "auctionflow-sdk";
-import { chain, isWeth, siteOrigin, usdcAddress, wethAddress } from "@/lib/config";
+import { auctionAddress, chain, isWeth, siteOrigin, usdcAddress, wethAddress } from "@/lib/config";
 import { readSdk, writeSdk } from "@/lib/sdk";
+import { bpsPercent } from "@/lib/terms";
 import { useTx } from "@/lib/tx";
 import { useAuctions } from "@/lib/queries";
 import { formatAmount, formatToken } from "@/lib/format";
@@ -70,8 +71,13 @@ function Create() {
   const { data: terms } = useQuery({
     queryKey: ["launch-terms"],
     queryFn: async () => {
-      const [eth, usdc, paused] = await Promise.all([readSdk.getLaunchPreset(wethAddress), readSdk.getLaunchPreset(usdcAddress), readSdk.isPaused()]);
-      return { eth, usdc, paused };
+      const [eth, usdc, paused, lpFeeShareBps] = await Promise.all([
+        readSdk.getLaunchPreset(wethAddress),
+        readSdk.getLaunchPreset(usdcAddress),
+        readSdk.isPaused(),
+        readSdk.publicClient.readContract({ address: auctionAddress, abi: tokenAuctionAbi, functionName: "defaultLpFeeShareBps" }),
+      ]);
+      return { eth, usdc, paused, lpFeeShareBps };
     },
   });
   const { data: uploads } = useQuery({
@@ -154,7 +160,7 @@ function Create() {
       <section className="flex flex-col gap-5">
         <h1 className="font-display text-[44px] leading-none font-extrabold tracking-[-0.045em] sm:text-[52px]">Make a coin</h1>
         <p className="max-w-[560px] text-[17px] leading-relaxed text-muted">
-          It&apos;s free apart from the network fee. Everyone gets the same fair rules, and nobody gets coins for free, including you.
+          It&apos;s free apart from the network fee. Every coin made here gets the same rules, and nobody gets coins for free, including you.
         </p>
 
         {terms?.paused && (
@@ -324,12 +330,12 @@ function Create() {
         </div>
         {preset && info && (
           <div className="card flex flex-col gap-2.5 p-5 text-sm">
-            <b className="text-base">Same rules for every coin</b>
+            <b className="text-base">Same rules for every standard launch</b>
             <Rule k="Supply" v={`${formatToken(preset.maxSupply, 18)}`} />
             <Rule k="Graduates at" v={`${info.goal} ${unit} raised`} />
             <Rule k="Price rise to graduation" v={`${Math.round(info.rise)}×`} />
             <Rule k="At graduation" v={`${Number(preset.liquidityBps) / 100}% pool · ${100 - Number(preset.liquidityBps) / 100}% you`} />
-            <Rule k="After graduation" v="80% of pool fees to you" />
+            {terms && <Rule k="After graduation" v={`${bpsPercent(10_000n - terms.lpFeeShareBps)} of pool fees to you`} />}
           </div>
         )}
       </aside>

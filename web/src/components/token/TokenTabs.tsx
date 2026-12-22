@@ -3,8 +3,7 @@
 import { useState } from "react";
 import type { AuctionData } from "auctionflow-sdk";
 import type { AuctionRow, HoldingRow, TradeRow } from "@/lib/indexer";
-import type { TokenMetadata } from "@/lib/metadata";
-import { safeLink } from "@/lib/metadata";
+import { safeLink, type TokenMetadata } from "@/lib/token-metadata";
 import { auctionAddress, explorerUrl, paymentLabel } from "@/lib/config";
 import { formatPercent, formatToken, shortAddress, timeAgo } from "@/lib/format";
 import { Avatar } from "../Wallet";

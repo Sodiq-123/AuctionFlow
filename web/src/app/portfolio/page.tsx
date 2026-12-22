@@ -1,20 +1,21 @@
 "use client";
 
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { formatUnits } from "viem";
 import { useAccount } from "wagmi";
 import { AuctionState, calculateSellProceeds } from "auctionflow-sdk";
-import { fetchHoldings, fetchTraderHistory, type AuctionRow } from "@/lib/indexer";
-import { useAuctions } from "@/lib/queries";
+import { fetchAuctionsByCreator, fetchAuctionsById, fetchHoldings, fetchTraderHistory, type AuctionRow } from "@/lib/indexer";
 import { useEthUsd, toUsd } from "@/lib/prices";
 import { readSdk } from "@/lib/sdk";
 import { useTokenMetadata } from "@/lib/metadata";
 import { explorerUrl, isWeth, paymentLabel } from "@/lib/config";
+import { bpsPercent } from "@/lib/terms";
 import { formatAmount, formatToken, formatUsd, percentLabel, progressPercent, timeAgo } from "@/lib/format";
 import { CoinFrame, EmptyState, Progress, Skeleton } from "@/components/ui";
 import { Avatar, SignInSheet } from "@/components/Wallet";
+import { CoinBoundary } from "@/components/CoinBoundary";
 import { Coin3D } from "@/components/Coin3D";
 import { CollectFees, MoveToUniswap, Payouts } from "@/components/token/AfterGraduation";
 
@@ -36,7 +37,6 @@ export default function PortfolioPage() {
   const [signIn, setSignIn] = useState(false);
   const [tab, setTab] = useState<Tab>("holdings");
   const ethUsd = useEthUsd();
-  const { data: auctions } = useAuctions();
   const { data: holdings, isLoading } = useQuery({
     queryKey: ["holdings", address],
     queryFn: () => fetchHoldings(address!),
@@ -47,6 +47,21 @@ export default function PortfolioPage() {
     queryKey: ["history", address],
     queryFn: () => fetchTraderHistory(address!),
     enabled: !!address && tab === "history",
+  });
+  // By id and creator, not from the feed: new launches would push older coins out of it.
+  const ids = [...new Set([...(holdings ?? []), ...(history ?? [])].map((r) => r.auctionId))].sort();
+  const { data: auctions, isLoading: coinsLoading } = useQuery({
+    queryKey: ["auctions-by-id", ids],
+    queryFn: () => fetchAuctionsById(ids),
+    enabled: ids.length > 0,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15_000,
+  });
+  const { data: created = [] } = useQuery({
+    queryKey: ["created", address],
+    queryFn: () => fetchAuctionsByCreator(address!),
+    enabled: !!address,
+    refetchInterval: 15_000,
   });
 
   if (!isConnected || !address) {
@@ -82,7 +97,6 @@ export default function PortfolioPage() {
     })
     .filter((r): r is NonNullable<typeof r> => r !== null)
     .sort((x, y) => (y.usd ?? 0) - (x.usd ?? 0));
-  const created = (auctions ?? []).filter((a) => a.creator.toLowerCase() === address.toLowerCase());
   const totalUsd = rows.reduce((sum, r) => sum + (r.usd ?? 0), 0);
   const totalEth = rows.filter((r) => isWeth(r.a.paymentTokenAddress)).reduce((sum, r) => sum + r.value, 0n);
 
@@ -109,7 +123,7 @@ export default function PortfolioPage() {
           <div className="relative font-bold text-blue-soft">Coins you made</div>
           <div className="relative font-display text-[40px] font-extrabold tracking-[-0.04em]">{created.length}</div>
           <div className="relative max-w-[340px] text-sm text-blue-soft">
-            {created.length ? "Your earnings and claims are under Created." : "Make one and earn 20% of its raise plus 80% of its Uniswap fees."}
+            {created.length ? "Your earnings and claims are under Created." : "Make one and earn a share of its raise and its Uniswap fees."}
           </div>
         </div>
       </section>
@@ -129,7 +143,7 @@ export default function PortfolioPage() {
       </div>
 
       {tab === "holdings" &&
-        (isLoading ? (
+        (isLoading || coinsLoading ? (
           <Skeleton className="h-[240px] rounded-[28px]" />
         ) : rows.length === 0 ? (
           <EmptyState icon={<Coin3D size={52} color="violet" />} title="Your stack is empty" body="Coins you buy or create land here, with anything you can claim.">
@@ -143,7 +157,9 @@ export default function PortfolioPage() {
         ) : (
           <section className="card px-5 py-2 sm:px-7">
             {rows.map((r) => (
-              <HoldingRow key={r.a.id} a={r.a} balance={r.balance} value={r.value} usd={r.usd} />
+              <CoinBoundary key={r.a.id}>
+                <HoldingRow a={r.a} balance={r.balance} value={r.value} usd={r.usd} />
+              </CoinBoundary>
             ))}
           </section>
         ))}
@@ -158,7 +174,9 @@ export default function PortfolioPage() {
         ) : (
           <div className="grid gap-5 md:grid-cols-2">
             {created.map((a) => (
-              <CreatedCard key={a.id} a={a} />
+              <CoinBoundary key={a.id}>
+                <CreatedCard a={a} />
+              </CoinBoundary>
             ))}
           </div>
         ))}
@@ -264,7 +282,7 @@ function CreatedCard({ a }: { a: AuctionRow }) {
           <Progress percent={percent} />
           <p className="rounded-[18px] bg-ground p-3.5 text-sm leading-relaxed">
             At graduation you can withdraw <b>{formatToken(share, payment.decimals)} {payment.label}</b>, your{" "}
-            {100 - Number(a.liquidityBps) / 100}% of the raise. Then you earn 80% of its Uniswap fees.
+            {100 - Number(a.liquidityBps) / 100}% of the raise. Then you earn {auction ? bpsPercent(10_000n - auction.lpFeeShareBps) : "a share"} of its Uniswap fees.
           </p>
           <ShareButton id={a.id} />
         </>

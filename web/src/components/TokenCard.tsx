@@ -6,10 +6,12 @@ import { useTokenMetadata } from "@/lib/metadata";
 import { paymentLabel } from "@/lib/config";
 import { formatAmount, formatUsd, marketCap, percentLabel, progressPercent, shortAddress, timeAgo } from "@/lib/format";
 import { toUsd } from "@/lib/prices";
-import { CoinFrame, Progress } from "./ui";
+import { useCustomTerms } from "@/lib/queries";
+import { CoinFrame, Pill, Progress } from "./ui";
 
 export function TokenCard({ auction, ethUsd }: { auction: AuctionRow; ethUsd?: number }) {
   const { data: meta } = useTokenMetadata(auction.metadataUri);
+  const custom = useCustomTerms(auction);
   const percent = auction.state === "ACTIVE" ? progressPercent(auction.totalRaised, auction.maxRaise) : 100;
   const cap = marketCap(auction.currentPrice, auction.maxSupply, auction.paymentDecimals);
   const usd = toUsd(cap, auction.paymentTokenAddress, ethUsd);
@@ -47,7 +49,10 @@ export function TokenCard({ auction, ethUsd }: { auction: AuctionRow; ethUsd?: n
         </span>
       </span>
       <Progress percent={percent} />
-      <span className={`text-[13px] font-extrabold ${status.className}`}>{status.text}</span>
+      <span className="flex items-center justify-between gap-2">
+        <span className={`text-[13px] font-extrabold ${status.className}`}>{status.text}</span>
+        {custom && <Pill>Custom rules</Pill>}
+      </span>
     </Link>
   );
 }

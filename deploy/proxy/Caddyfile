@@ -6,6 +6,10 @@
 
 auctionflow.example.com {
 	encode zstd gzip
+	# The largest request is a 1 MB coin image with its form fields.
+	request_body {
+		max_size 2MB
+	}
 	reverse_proxy auctionflow-web:3000
 }
 

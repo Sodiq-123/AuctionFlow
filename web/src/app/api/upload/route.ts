@@ -1,22 +1,14 @@
 // Pins a launch's image and metadata JSON to IPFS through Pinata, so the
 // Pinata key never reaches the browser.
 
+import { clientIp, RateLimiter, readBody } from "@/lib/request-limits";
+
 const PINATA_JWT = process.env.PINATA_JWT;
 const MAX_IMAGE_BYTES = 1_000_000;
-const WINDOW_MS = 10 * 60_000;
-const MAX_UPLOADS_PER_WINDOW = 5;
+/** The image plus room for the text fields and the form's own framing. */
+const MAX_BODY_BYTES = MAX_IMAGE_BYTES + 50_000;
 
-// Per-IP upload times. In memory: enough for one server, and it resets on restart.
-const recentUploads = new Map<string, number[]>();
-
-function rateLimited(ip: string): boolean {
-  const now = Date.now();
-  const times = (recentUploads.get(ip) ?? []).filter((t) => now - t < WINDOW_MS);
-  if (times.length >= MAX_UPLOADS_PER_WINDOW) return true;
-  times.push(now);
-  recentUploads.set(ip, times);
-  return false;
-}
+const uploads = new RateLimiter(5, 10 * 60_000);
 
 /** The image type from its first bytes. The browser-supplied type can't be trusted. */
 function sniffImageType(bytes: Uint8Array): string | null {
@@ -66,12 +58,13 @@ export function GET(): Response {
 export async function POST(request: Request): Promise<Response> {
   if (!PINATA_JWT) return Response.json({ error: "Uploads aren't configured" }, { status: 503 });
 
-  const ip = request.headers.get("x-forwarded-for")?.split(",")[0].trim() || "unknown";
-  if (rateLimited(ip)) return Response.json({ error: "Too many uploads, try again later" }, { status: 429 });
+  if (uploads.limited(clientIp(request))) return Response.json({ error: "Too many uploads, try again later" }, { status: 429 });
 
   let form: FormData;
   try {
-    form = await request.formData();
+    const body = await readBody(request, MAX_BODY_BYTES);
+    if (!body) return Response.json({ error: "Image must be 1 MB or smaller" }, { status: 413 });
+    form = await new Response(body, { headers: { "content-type": request.headers.get("content-type") ?? "" } }).formData();
   } catch {
     return Response.json({ error: "Expected a form upload" }, { status: 400 });
   }

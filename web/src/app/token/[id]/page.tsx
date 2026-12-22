@@ -15,7 +15,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     const row = await fetchAuction(id);
     if (!row) return { title: "Coin not found" };
     const title = `${row.name} ($${row.symbol})`;
-    const description = `${row.name} on AuctionFlow: a fair-launch coin on Base that graduates to Uniswap with its liquidity locked forever.`;
+    const description = `${row.name} on AuctionFlow: a coin on Base that graduates to Uniswap with its liquidity locked forever.`;
     return {
       title,
       description,

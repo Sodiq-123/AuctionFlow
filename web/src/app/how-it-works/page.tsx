@@ -7,7 +7,7 @@ export const metadata: Metadata = { title: "How it works" };
 const STEPS = [
   {
     title: "Anyone launches a coin",
-    body: "Pick a name, a ticker, an image and whether it's bought with ETH or USDC. Every coin starts with the same supply and rules, and nobody gets coins for free, including the creator.",
+    body: "Pick a name, a ticker, an image and whether it's bought with ETH or USDC. Every coin made here starts with the same supply and rules, and nobody gets coins for free, including the creator. Coins launched straight from the contract can set their own, and are marked “Custom rules”.",
   },
   {
     title: "The price follows a curve",
@@ -25,7 +25,7 @@ const STEPS = [
 
 const MONEY = [
   ["Curve trades", "1% of every buy and sell goes to AuctionFlow."],
-  ["At graduation", "80% of the raise goes into the Uniswap pool; 20% goes to the creator."],
+  ["At graduation", "In a standard launch, 80% of the raise goes into the Uniswap pool and 20% goes to the creator. Each coin's page shows its own split."],
   ["Uniswap trades", "The pool charges 1%. Of that, 80% goes to the creator and 20% to AuctionFlow."],
 ];
 
