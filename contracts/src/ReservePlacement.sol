@@ -1,8 +1,10 @@
 pragma solidity ^0.8.24;
 
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/utils/math/Math.sol";
 import "./AuctionToken.sol";
+import "./BondingCurve.sol";
 import "./interfaces/IUniswapV3.sol";
 
 /// @notice Where migration puts an auction's reserve in its Uniswap v3 pool.
@@ -10,11 +12,16 @@ import "./interfaces/IUniswapV3.sol";
 ///         so it runs as TokenAuction (which holds the tokens, the approvals
 ///         and the positions) without counting against its size limit.
 library ReservePlacement {
+    using SafeERC20 for IERC20;
+
     /// @dev Pool fee tier for migrated liquidity: 1% (tick spacing 200).
     uint24 internal constant POOL_FEE = 10000;
     /// @dev TickMath's MIN/MAX_TICK rounded inward to a multiple of 200.
     int24 internal constant MIN_USABLE_TICK = -887200;
     int24 internal constant MAX_USABLE_TICK = 887200;
+    /// @dev TickMath's MIN/MAX_SQRT_RATIO.
+    uint160 internal constant MIN_SQRT_RATIO = 4295128739;
+    uint160 internal constant MAX_SQRT_RATIO = 1461446703485210103287273052203988822378723970342;
     /// @dev log2(sqrt(1.0001)) × 2^64: converts a binary logarithm of a
     ///      sqrt price to Uniswap ticks.
     int256 internal constant LOG2_SQRT_TICK_X64 = 1330584781654114;
@@ -41,15 +48,13 @@ library ReservePlacement {
     ///         auction price or buying them above it. Returns the position
     ///         holding the payment, or id 0 if Uniswap refused it, and a
     ///         separate position holding the tokens, or id 0 if there is none.
+    ///         `usedToken` is zero if the tokens have to wait for `placeTokens`.
     /// @dev    If the pool is at the target price, that is one position from
     ///         RESERVE_SPAN below the price out to the end of the token side.
     ///         If it was opened above the target (see
     ///         TokenAuction._raisePoolPrice), the payment goes in a position
-    ///         ending at the target and the tokens in one starting above the
-    ///         pool's price. The token one is optional and skipped if Uniswap
-    ///         refuses it, which only burns tokens no one could buy cheaply.
-    ///         It earns trading fees like the other, so its id is returned
-    ///         for TokenAuction to collect them.
+    ///         ending at the target and the tokens in one starting there,
+    ///         which Uniswap only takes once the pool's price is below it.
     ///
     ///         Ticks: a range wholly below the pool's tick holds only token1,
     ///         wholly above it only token0. When the token is token1 its price
@@ -58,22 +63,59 @@ library ReservePlacement {
         external
         returns (uint256 tokenId, uint256 tokenSideId, uint256 usedToken, uint256 usedPayment)
     {
-        (uint160 sqrtP, int24 tick,,,,,) = IUniswapV3Pool(m.pool).slot0();
+        m.payment.forceApprove(address(positionManager), payment);
+        (uint160 sqrtP,,,,,,) = IUniswapV3Pool(m.pool).slot0();
         if (sqrtP == m.targetSqrtPrice) {
+            IERC20(address(m.token)).forceApprove(address(positionManager), tokens);
             (tokenId, usedToken, usedPayment) = _placeWhole(positionManager, m, tokens, payment);
-            return (tokenId, 0, usedToken, usedPayment);
-        }
-        int24 lo;
-        int24 hi;
-        {
-            // Scoped to keep the stack shallow.
+            IERC20(address(m.token)).forceApprove(address(positionManager), 0);
+        } else {
             (int24 edge, int24 far) = _reserveTicks(m);
-            (lo, hi) = m.tokenIsToken0 ? (far, edge) : (edge, far);
+            (int24 lo, int24 hi) = m.tokenIsToken0 ? (far, edge) : (edge, far);
+            (tokenId,, usedPayment) = _mint(positionManager, m, lo, hi, 0, payment);
+            if (_belowTokenStart(m)) (tokenSideId, usedToken) = _placeTokens(positionManager, m, tokens);
         }
-        (tokenId,, usedPayment) = _mint(positionManager, m, lo, hi, 0, payment);
-        tick = floorTick(tick);
-        (lo, hi) = m.tokenIsToken0 ? (tick + 200, MAX_USABLE_TICK) : (MIN_USABLE_TICK, tick);
-        if (lo < hi) (tokenSideId, usedToken,) = _mint(positionManager, m, lo, hi, tokens, 0);
+        m.payment.forceApprove(address(positionManager), 0);
+    }
+
+    /// @notice Place tokens held back by a pool opened too high, now that it
+    ///         has traded back to the auction price.
+    function placeTokens(INonfungiblePositionManager positionManager, Migration memory m, uint256 tokens)
+        external
+        returns (uint256 tokenSideId)
+    {
+        require(_belowTokenStart(m), "Pool above auction price");
+        (tokenSideId,) = _placeTokens(positionManager, m, tokens);
+        require(tokenSideId != 0, "Liquidity not placed");
+    }
+
+    /// @dev Where a tokens-only position starts: the first usable tick at or
+    ///      above the auction price, past tickAt's one-tick error.
+    function _tokenStart(Migration memory m) private pure returns (int24) {
+        int24 t = tickAt(m.targetSqrtPrice);
+        return m.tokenIsToken0 ? floorTick(t + 1) + 200 : floorTick(t - 1);
+    }
+
+    function _belowTokenStart(Migration memory m) private view returns (bool) {
+        (, int24 tick,,,,,) = IUniswapV3Pool(m.pool).slot0();
+        int24 start = _tokenStart(m);
+        return m.tokenIsToken0 ? tick < start : tick >= start;
+    }
+
+    /// @dev Tokens only, from the auction price up to 10,000 times it. Not to
+    ///      Uniswap's last tick: tokens can be transferred by now, and a dust
+    ///      of them fills that tick's liquidity cap, after which Uniswap would
+    ///      refuse this position for good. Filling a tick this range uses takes
+    ///      ~380,000 times the tokens in it, far more than exist.
+    function _placeTokens(INonfungiblePositionManager positionManager, Migration memory m, uint256 tokens)
+        private
+        returns (uint256 tokenSideId, uint256 usedToken)
+    {
+        int24 start = _tokenStart(m);
+        (int24 lo, int24 hi) = m.tokenIsToken0 ? (start, start + RESERVE_SPAN) : (start - RESERVE_SPAN, start);
+        IERC20(address(m.token)).forceApprove(address(positionManager), tokens);
+        (tokenSideId, usedToken,) = _mint(positionManager, m, lo, hi, tokens, 0);
+        IERC20(address(m.token)).forceApprove(address(positionManager), 0);
     }
 
     /// @dev The pool is at the target: one position holds the whole reserve.
@@ -98,6 +140,28 @@ library ReservePlacement {
         far = m.tokenIsToken0 ? edge - RESERVE_SPAN : edge + RESERVE_SPAN;
         if (far < MIN_USABLE_TICK) far = MIN_USABLE_TICK;
         if (far > MAX_USABLE_TICK) far = MAX_USABLE_TICK;
+    }
+
+    /// @notice The Uniswap price for a curve price.
+    /// @dev Uniswap prices are token1 per token0 in raw units, as
+    ///      sqrt(price) * 2^96. `price` is payment units per whole token, WAD,
+    ///      so payment wei per token wei is price / 1e36. Working from the WAD
+    ///      price opens the pool at the curve's exact final price: rounding to
+    ///      whole payment units could open it below, the direction that sells
+    ///      the locked liquidity cheaply.
+    ///
+    ///      The ratio times 2^192 only fits in 256 bits while the ratio is
+    ///      below 2^64. A cheap token paired as token1 (USDC's low address
+    ///      sorts first) easily passes that: at 0.00000003 USDC per token the
+    ///      ratio is ~3.5e19. Larger ratios take the root of ratio × 2^64 and
+    ///      shift it up by 2^64, which still keeps at least 64 bits.
+    function sqrtPriceFor(uint256 price, bool tokenIsToken0) public pure returns (uint160) {
+        (uint256 num, uint256 den) = tokenIsToken0 ? (price, BondingCurve.SCALE) : (BondingCurve.SCALE, price);
+        uint256 sqrtPrice = num / den < (1 << 64)
+            ? Math.sqrt(Math.mulDiv(num, 1 << 192, den))
+            : Math.sqrt(Math.mulDiv(num, 1 << 64, den)) << 64;
+        require(sqrtPrice > MIN_SQRT_RATIO && sqrtPrice < MAX_SQRT_RATIO, "Price outside Uniswap range");
+        return uint160(sqrtPrice);
     }
 
     /// @notice Uniswap's tick for a sqrt price, to within one tick: the log

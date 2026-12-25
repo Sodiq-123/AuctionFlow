@@ -293,6 +293,45 @@ function PayoutRow(props: { title: string; amount: string; action: string; disab
   );
 }
 
+/**
+ * Someone opened the pool above the final price before the move, so the
+ * contract is holding the coins meant for it. Shown until they are added.
+ */
+export function PlaceHeldTokens({ auction, symbol }: { auction: AuctionData; symbol: string }) {
+  const { address } = useAccount();
+  const { data: walletClient } = useWalletClient();
+  const { status, run, busy } = useTx();
+  const [signIn, setSignIn] = useState(false);
+
+  // Fails on deployments older than held tokens, which hides the card.
+  const { data: held } = useQuery({
+    queryKey: ["held-tokens", auction.id.toString()],
+    queryFn: () => readSdk.getHeldTokens(auction.id),
+    refetchInterval: 15_000,
+    retry: false,
+  });
+  if (!held) return status.state === "done" ? <TxStatusView status={status} doneText="Added. They're locked in the pool." /> : null;
+
+  return (
+    <section className="card flex flex-col gap-3 p-5">
+      <h2 className="text-base font-extrabold">Coins waiting for the pool</h2>
+      <p className="text-sm leading-relaxed text-muted">
+        Someone set this pool&apos;s price too high before the move, so {formatToken(held, 18)} {symbol} are held back. Once
+        sales bring the price down to where the curve ended, anyone can add them. Until then, buying may cost far more than it should.
+      </p>
+      <button
+        onClick={() => (address ? run([{ label: "Add coins", send: () => writeSdk(walletClient!).placeHeldTokens(auction.id) }]) : setSignIn(true))}
+        disabled={busy || (!!address && !walletClient)}
+        className="btn btn-tint h-12 [--edge:4px]"
+      >
+        {busy ? "Adding…" : address ? "Add them to the pool" : "Sign in to add them"}
+      </button>
+      <TxStatusView status={status} />
+      <SignInSheet open={signIn} onClose={() => setSignIn(false)} />
+    </section>
+  );
+}
+
 /** Pool fees build up in the position until someone collects them. Anyone can. */
 export function CollectFees({ auction }: { auction: AuctionData }) {
   const { data: walletClient } = useWalletClient();

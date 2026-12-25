@@ -17,7 +17,7 @@ import { CoinFrame, CurrencyBadge, EmptyState, Pill, Progress, Skeleton } from "
 import { PriceChart } from "@/components/token/PriceChart";
 import { TokenTabs, CONCENTRATION_PERCENT } from "@/components/token/TokenTabs";
 import { CurveTrade } from "@/components/token/CurveTrade";
-import { CollectFees, MoveToUniswap, Payouts, UniswapTrade } from "@/components/token/AfterGraduation";
+import { CollectFees, MoveToUniswap, Payouts, PlaceHeldTokens, UniswapTrade } from "@/components/token/AfterGraduation";
 
 export function TokenView({ id }: { id: string }) {
   const validId = /^\d+$/.test(id);
@@ -127,6 +127,7 @@ export function TokenView({ id }: { id: string }) {
         )}
         {auction.state === AuctionState.COMPLETED && <MoveToUniswap auction={auction} name={row.name} />}
         {migrated && row.poolAddress && <UniswapTrade auction={auction} symbol={row.symbol} payment={payment} />}
+        {migrated && row.poolAddress && <PlaceHeldTokens auction={auction} symbol={row.symbol} />}
         <Payouts auction={auction} symbol={row.symbol} payment={payment} />
         {migrated && row.poolAddress && <CollectFees auction={auction} />}
 

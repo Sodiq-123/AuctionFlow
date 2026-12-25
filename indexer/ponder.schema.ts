@@ -32,6 +32,9 @@ export const auction = onchainTable("auction", (t) => ({
   positionId: t.bigint(),
   liquidityTokens: t.bigint(),
   liquidityPayment: t.bigint(),
+  // Reserve tokens waiting for a pool opened above the final price to trade
+  // back to it. Counted in liquidityTokens once placed.
+  heldTokens: t.bigint().notNull().default(0n),
   // Trading fees collected from the pool, in the payment token.
   lpFeesCreatorPayment: t.bigint().notNull().default(0n),
   lpFeesProtocolPayment: t.bigint().notNull().default(0n),

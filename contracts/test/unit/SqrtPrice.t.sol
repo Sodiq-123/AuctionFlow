@@ -1,12 +1,10 @@
 pragma solidity ^0.8.24;
 import "forge-std/Test.sol";
-import "../../src/TokenAuction.sol";
+import "../../src/ReservePlacement.sol";
 
-contract SqrtPriceHarness is TokenAuction {
-    constructor() TokenAuction(address(1), 0, INonfungiblePositionManager(address(1)), IWETH9(address(0))) {}
-
+contract SqrtPriceHarness {
     function sqrtPriceX96(uint256 price, bool tokenIsToken0) external pure returns (uint160) {
-        return _sqrtPriceX96(price, tokenIsToken0);
+        return ReservePlacement.sqrtPriceFor(price, tokenIsToken0);
     }
 }
 

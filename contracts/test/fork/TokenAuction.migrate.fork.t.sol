@@ -445,6 +445,10 @@ abstract contract MigrateForkBase is Test {
         uint256 got = _sellInto(pool, token, 1e18);
         assertLe(got, price / 1e18, "a seller gets no more than the auction price");
         assertGe(got, (price * 96) / 100 / 1e18, "and close to it");
+        // That sale brought the pool back, so the tokens can go in.
+        assertGt(auction.heldTokens(id), 0, "tokens held until then");
+        auction.placeHeldTokens(id);
+        assertEq(auction.heldTokens(id), 0);
     }
 
     /// An attacker prices the pool high and parks USDC liquidity between that
@@ -529,8 +533,14 @@ abstract contract MigrateForkBase is Test {
 
         _unpark(parkedId, parkedLiquidity);
         assertGe(usdc.balanceOf(pool) + 2, reserve, "the whole reserve stays in the pool");
-        assertEq(token.balanceOf(address(auction)), 0, "leftover tokens burned");
+        _assertOnlyHeldTokensLeft(id, token);
         assertLe(_cashOut(id, token), honest, "parking liquidity above the auction price never pays");
+    }
+
+    function _assertOnlyHeldTokensLeft(uint256 id, AuctionToken token) internal view {
+        uint256 held = auction.heldTokens(id);
+        assertEq(token.balanceOf(address(auction)), held, "tokens placed, held or burned");
+        assertEq(auction.custodied(address(token)), held, "held tokens are owed to the pool");
     }
 
     /// If Uniswap refuses the position, migration reverts: the reserve is
@@ -590,9 +600,9 @@ abstract contract MigrateForkBase is Test {
         assertEq(token.balanceOf(address(auction)), 0);
     }
 
-    /// With the pool opened above the auction price, the reserve's tokens sit
-    /// in a second position above the pool's price. Its trading fees were once
-    /// never collected: only the payment position was recorded.
+    /// With the pool opened above the auction price, the reserve's tokens go
+    /// into a second position. Its trading fees were once never collected:
+    /// only the payment position was recorded.
     function test_collectFees_includesTokenPositionWhenPoolOpenedTooHigh() public {
         (uint256 id, AuctionToken token) = _create();
         _preInitialize(token, BASE_PRICE * 1_000);
@@ -601,10 +611,15 @@ abstract contract MigrateForkBase is Test {
         IUniswapV3Pool pool = IUniswapV3Pool(auction.poolOf(id));
         (address t0, address t1) = _sorted(token);
         bool tokenIsToken0 = _tokenIsToken0(token);
+        _sellInto(address(pool), token, 1); // the smallest sale walks an empty pool back
+        auction.placeHeldTokens(id);
+        auction.collectFees(id);
+        uint256 dust = token.balanceOf(address(auction)) - auction.custodied(address(token));
+        assertLt(dust, 1e12, "placing leaves only rounding dust");
 
-        // The payment position ends at the auction price, far below the
-        // pool's, so the token position is the only liquidity a buy reaches
-        // and earns the whole 1% fee. Selling back earns a fee in tokens.
+        // The payment position is untouched at its own edge, so the token
+        // position is the only liquidity a buy reaches and earns the whole 1%
+        // fee. Selling back earns a fee in tokens.
         swapper.swap(pool, t0, t1, !tokenIsToken0, 1e6); // buy with 1 USDC
         uint256 bought = token.balanceOf(address(swapper));
         swapper.swap(pool, t0, t1, tokenIsToken0, bought); // sell it all back
@@ -615,7 +630,7 @@ abstract contract MigrateForkBase is Test {
         uint256 protocolShare = (paymentFees * LP_FEE_SHARE_BPS) / 10_000;
         assertEq(auction.claimable(address(usdc), creator), paymentFees - protocolShare, "creator credited");
         assertLe(usdc.balanceOf(address(auction)) - auction.custodied(address(usdc)), 2, "custody covers it");
-        assertEq(token.balanceOf(address(auction)), auction.custodied(address(token)), "token fees custodied");
+        assertEq(token.balanceOf(address(auction)), auction.custodied(address(token)) + dust, "token fees custodied");
 
         // A second collection finds nothing new.
         (tokenFees, paymentFees) = auction.collectFees(id);

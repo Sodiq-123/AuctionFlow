@@ -114,8 +114,6 @@ contract TokenAuction is ReentrancyGuard, Ownable2Step, Pausable, IUniswapV3Swap
     /// @notice Pool fee tier for migrated liquidity: 1%, the usual tier for
     ///         newly launched, volatile tokens.
     uint24 public constant POOL_FEE = ReservePlacement.POOL_FEE;
-    uint160 internal constant MIN_SQRT_RATIO = 4295128739;
-    uint160 internal constant MAX_SQRT_RATIO = 1461446703485210103287273052203988822378723970342;
 
     /// @dev Bounds on a curve's pool liquidity, about reserve / sqrt(price)
     ///      in raw units. Below the floor Uniswap could round a position down
@@ -144,13 +142,19 @@ contract TokenAuction is ReentrancyGuard, Ownable2Step, Pausable, IUniswapV3Swap
     /// @notice The Uniswap position NFT holding each auction's liquidity. This
     ///         contract keeps it forever, so the liquidity is permanently locked.
     ///         If the pool was opened above the auction price, it holds only
-    ///         the payment and a second position holds the tokens.
+    ///         the payment and a second position holds the tokens, at once or
+    ///         after `placeHeldTokens`.
     mapping(uint256 => uint256) public positionId;
     mapping(uint256 => address) public poolOf;
 
     /// @dev That second position, kept forever like the first, or zero. Only
     ///      `collectFees` needs it.
     mapping(uint256 => uint256) private _tokenPositionId;
+
+    /// @notice Reserve tokens waiting for their pool, opened above the auction
+    ///         price, to trade back to it. Counted in `custodied`, and can only
+    ///         leave into a locked position, with `placeHeldTokens`.
+    mapping(uint256 => uint256) public heldTokens;
 
     /// @dev Set only for the duration of a price-correction swap, so the swap
     ///      callback can be authenticated.
@@ -206,6 +210,9 @@ contract TokenAuction is ReentrancyGuard, Ownable2Step, Pausable, IUniswapV3Swap
         uint256 tokenLiquidity,
         uint256 paymentLiquidity
     );
+    /// @notice `amount` reserve tokens are now held: all of them at migration,
+    ///         or zero once they are placed.
+    event HeldTokensUpdated(uint256 indexed auctionId, uint256 amount);
     event LpFeesCollected(
         uint256 indexed auctionId,
         uint256 creatorTokenFees,
@@ -554,10 +561,7 @@ contract TokenAuction is ReentrancyGuard, Ownable2Step, Pausable, IUniswapV3Swap
         uint256 price = BondingCurve.spotPrice(auction.totalSold, auction.config.basePrice, auction.config.slope);
         uint256 tokenBudget = Math.mulDiv(paymentBudget, RESERVE_TOKEN_SCALE, price);
 
-        ReservePlacement.Migration memory m;
-        m.token = auction.config.token;
-        m.payment = auction.config.paymentToken;
-        m.tokenIsToken0 = address(m.token) < address(m.payment);
+        ReservePlacement.Migration memory m = _migration(auction, price);
 
         // Effects before interactions.
         auction.state = AuctionState.MIGRATED;
@@ -573,15 +577,20 @@ contract TokenAuction is ReentrancyGuard, Ownable2Step, Pausable, IUniswapV3Swap
 
         if (paymentBudget > 0 && tokenBudget > 0) {
             m.token.mint(address(this), tokenBudget);
-            m.targetSqrtPrice = _sqrtPriceX96(price, m.tokenIsToken0);
             (address t0, address t1) = ReservePlacement.sorted(m);
             m.pool = positionManager.createAndInitializePoolIfNecessary(t0, t1, POOL_FEE, m.targetSqrtPrice);
             _raisePoolPrice(m, paymentBudget);
-            _addLiquidity(auctionId, m, tokenBudget, paymentBudget);
-            // Tokens the position didn't take are burned. Payment dust it
-            // didn't take stays here, unowed and sweepable.
-            uint256 tokensLeft = m.token.balanceOf(address(this));
-            if (tokensLeft > 0) m.token.burn(tokensLeft);
+            if (_addLiquidity(auctionId, m, tokenBudget, paymentBudget) == 0) {
+                // The pool was opened too high to take the tokens yet.
+                heldTokens[auctionId] = tokenBudget;
+                custodied[address(m.token)] += tokenBudget;
+                emit HeldTokensUpdated(auctionId, tokenBudget);
+            } else {
+                // Tokens the position didn't take are burned. Payment dust it
+                // didn't take stays here, unowed and sweepable.
+                uint256 tokensLeft = m.token.balanceOf(address(this));
+                if (tokensLeft > 0) m.token.burn(tokensLeft);
+            }
         }
         // Otherwise the reserve is worth less than one token wei, possible
         // only on a curve no one could afford to buy from: with nothing to
@@ -591,24 +600,55 @@ contract TokenAuction is ReentrancyGuard, Ownable2Step, Pausable, IUniswapV3Swap
         m.token.renounceOwnership();
     }
 
+    /// @notice Add a migrated auction's held tokens to its pool, from the
+    ///         auction price up, and lock them there. Anyone may call it once
+    ///         the pool has traded back to that price, which holders' sales
+    ///         do. Until then it reverts and can be retried. The rounding dust
+    ///         Uniswap doesn't take can't be burned, as the token's ownership
+    ///         is renounced by now: it stays here, unowed and sweepable.
+    function placeHeldTokens(uint256 auctionId) external nonReentrant {
+        uint256 tokens = heldTokens[auctionId];
+        require(tokens > 0, "Nothing held");
+        AuctionData storage auction = auctions[auctionId];
+        ReservePlacement.Migration memory m = _migration(
+            auction, BondingCurve.spotPrice(auction.totalSold, auction.config.basePrice, auction.config.slope)
+        );
+        m.pool = poolOf[auctionId];
+
+        // Effects before interactions.
+        heldTokens[auctionId] = 0;
+        custodied[address(m.token)] -= tokens;
+        _tokenPositionId[auctionId] = ReservePlacement.placeTokens(positionManager, m, tokens);
+        emit HeldTokensUpdated(auctionId, 0);
+    }
+
+    function _migration(AuctionData storage auction, uint256 price)
+        internal
+        view
+        returns (ReservePlacement.Migration memory m)
+    {
+        m.token = auction.config.token;
+        m.payment = auction.config.paymentToken;
+        m.tokenIsToken0 = address(m.token) < address(m.payment);
+        m.targetSqrtPrice = ReservePlacement.sqrtPriceFor(price, m.tokenIsToken0);
+    }
+
     /// @dev Place the reserve (see ReservePlacement.place) and keep its
-    ///      position. If Uniswap refuses it, migration reverts.
+    ///      position. If Uniswap refuses it, migration reverts. Returns the
+    ///      tokens placed: zero if they have to wait.
     function _addLiquidity(uint256 auctionId, ReservePlacement.Migration memory m, uint256 tokens, uint256 payment)
         internal
+        returns (uint256 usedToken)
     {
-        IERC20(address(m.token)).forceApprove(address(positionManager), tokens);
-        m.payment.forceApprove(address(positionManager), payment);
-
-        (uint256 tokenId, uint256 tokenSideId, uint256 usedToken, uint256 usedPayment) =
-            ReservePlacement.place(positionManager, m, tokens, payment);
+        uint256 tokenId;
+        uint256 tokenSideId;
+        uint256 usedPayment;
+        (tokenId, tokenSideId, usedToken, usedPayment) = ReservePlacement.place(positionManager, m, tokens, payment);
         require(tokenId != 0, "Liquidity not placed");
         positionId[auctionId] = tokenId;
         _tokenPositionId[auctionId] = tokenSideId;
         poolOf[auctionId] = m.pool;
         emit AuctionMigrated(auctionId, m.pool, tokenId, usedToken, usedPayment);
-
-        IERC20(address(m.token)).forceApprove(address(positionManager), 0);
-        m.payment.forceApprove(address(positionManager), 0);
     }
 
     /// @dev Anyone can initialize a Uniswap pool for a known token address, at
@@ -617,10 +657,11 @@ contract TokenAuction is ReentrancyGuard, Ownable2Step, Pausable, IUniswapV3Swap
     ///      transfer it before migration) costs nothing and crosses no
     ///      liquidity, so it can be neither blocked nor made expensive.
     ///
-    ///      Above it, the pool is left where it is and ReservePlacement places
-    ///      the reserve around it. Lowering it would mean selling into
-    ///      whatever someone parked above the target, which they can spread
-    ///      over enough ticks that the swap exceeds the block's gas.
+    ///      Above it, the pool is left where it is: ReservePlacement places the
+    ///      payment, and the tokens wait for holders' sales to bring it back.
+    ///      Lowering it here would mean selling into whatever someone parked
+    ///      above the target, which they can spread over enough ticks that the
+    ///      swap exceeds the block's gas.
     function _raisePoolPrice(ReservePlacement.Migration memory m, uint256 paymentBudget) internal {
         IUniswapV3Pool pool = IUniswapV3Pool(m.pool);
         (uint160 current,,,,,,) = pool.slot0();
@@ -656,7 +697,7 @@ contract TokenAuction is ReentrancyGuard, Ownable2Step, Pausable, IUniswapV3Swap
         AuctionData storage auction = auctions[auctionId];
         require(auction.state == AuctionState.MIGRATED && positionId[auctionId] != 0, "No position");
 
-        // At most two positions, both minted at migration: the cost is fixed.
+        // At most two positions, so the cost is fixed.
         uint256[2] memory ids = [positionId[auctionId], _tokenPositionId[auctionId]];
         uint256 a0;
         uint256 a1;
@@ -732,27 +773,6 @@ contract TokenAuction is ReentrancyGuard, Ownable2Step, Pausable, IUniswapV3Swap
 
     function _liquidityShare(AuctionData storage auction) internal view returns (uint256) {
         return (auction.totalRaised * auction.config.liquidityBps) / 10000;
-    }
-
-    /// @dev Uniswap prices are token1 per token0 in raw units, as
-    ///      sqrt(price) * 2^96. `price` is payment units per whole token, WAD,
-    ///      so payment wei per token wei is price / 1e36. Working from the WAD
-    ///      price opens the pool at the curve's exact final price: rounding to
-    ///      whole payment units could open it below, the direction that sells
-    ///      the locked liquidity cheaply.
-    ///
-    ///      The ratio times 2^192 only fits in 256 bits while the ratio is
-    ///      below 2^64. A cheap token paired as token1 (USDC's low address
-    ///      sorts first) easily passes that: at 0.00000003 USDC per token the
-    ///      ratio is ~3.5e19. Larger ratios take the root of ratio × 2^64 and
-    ///      shift it up by 2^64, which still keeps at least 64 bits.
-    function _sqrtPriceX96(uint256 price, bool tokenIsToken0) internal pure returns (uint160) {
-        (uint256 num, uint256 den) = tokenIsToken0 ? (price, BondingCurve.SCALE) : (BondingCurve.SCALE, price);
-        uint256 sqrtPrice = num / den < (1 << 64)
-            ? Math.sqrt(Math.mulDiv(num, 1 << 192, den))
-            : Math.sqrt(Math.mulDiv(num, 1 << 64, den)) << 64;
-        require(sqrtPrice > MIN_SQRT_RATIO && sqrtPrice < MAX_SQRT_RATIO, "Price outside Uniswap range");
-        return uint160(sqrtPrice);
     }
 
     /// @notice Change where protocol fees are sent, including fees earned but

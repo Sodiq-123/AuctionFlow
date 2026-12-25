@@ -306,6 +306,16 @@ export class AuctionFlowSDK {
   }
 
   /**
+   * Put a migrated auction's held tokens (see `getHeldTokens`) into its pool,
+   * from the auction's final price up, and lock them there. Anyone may call
+   * it. Reverts with "Pool above auction price" until sales bring the pool
+   * back to that price.
+   */
+  async placeHeldTokens(auctionId: bigint): Promise<Hash> {
+    return this.write("placeHeldTokens", [auctionId]);
+  }
+
+  /**
    * Collect the migrated pool's trading fees. The protocol's share accrues to
    * the protocol and the rest is credited to the creator, who withdraws it
    * with `claim`. Anyone may call it.
@@ -349,7 +359,21 @@ export class AuctionFlowSDK {
     };
   }
 
-  private async write<F extends "migrate" | "collectFees" | "claim" | "claimProtocolFees">(
+  /**
+   * Reserve tokens the auction contract is still holding for the pool: more
+   * than zero only if someone opened the pool above the auction's final price
+   * before `migrate`, until `placeHeldTokens` succeeds.
+   */
+  async getHeldTokens(auctionId: bigint): Promise<bigint> {
+    return this.publicClient.readContract({
+      address: this.auctionAddress,
+      abi: tokenAuctionAbi,
+      functionName: "heldTokens",
+      args: [auctionId],
+    });
+  }
+
+  private async write<F extends "migrate" | "placeHeldTokens" | "collectFees" | "claim" | "claimProtocolFees">(
     functionName: F,
     args: ContractFunctionArgs<typeof tokenAuctionAbi, "nonpayable", F>
   ): Promise<Hash> {

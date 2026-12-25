@@ -271,6 +271,19 @@ ponder.on("TokenAuction:AuctionMigrated", async ({ event, context }) => {
   }
 });
 
+// ─── HeldTokensUpdated ───
+
+ponder.on("TokenAuction:HeldTokensUpdated", async ({ event, context }) => {
+  const { db } = context;
+  const { auctionId, amount } = event.args;
+
+  // All of them are held at migration, then all are placed at once.
+  await db.update(schema.auction, { id: auctionId.toString() }).set((row) => ({
+    heldTokens: amount,
+    liquidityTokens: amount === 0n ? (row.liquidityTokens ?? 0n) + row.heldTokens : row.liquidityTokens,
+  }));
+});
+
 // ─── Uniswap trades, after migration ───
 
 ponder.on("UniswapPool:Swap", async ({ event, context }) => {

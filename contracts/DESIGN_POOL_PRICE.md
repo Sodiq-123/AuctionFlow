@@ -1,8 +1,8 @@
 # Pools opened far above the auction price: design options
 
-**Status:** open decision, needed before mainnet. The contracts can't be patched after deploy.
+**Status:** decided. Option B, deferred placement, is implemented: see threat 1 in [`THREAT_MODEL.md`](THREAT_MODEL.md). The rest of this document is the comparison it was chosen from, with figures from the prototype.
 
-**Recommendation:** option B, deferred placement. It undoes the attack, keeps Uniswap v3 and the launch flow, and passed a prototype. Its cost is contract size: the prototype leaves 77 bytes under the limit, so something has to move out of `TokenAuction` first.
+**Changed from the prototype:** the target-price maths and the approvals moved into `ReservePlacement`, which leaves `TokenAuction` 739 bytes under the size limit instead of 77. The held tokens' range stops at 10,000 times the auction price, because anyone holding a thousandth of a token could fill Uniswap's last tick and block the placement for good.
 
 ## The problem
 
@@ -75,7 +75,7 @@ A hook would let only `TokenAuction` initialise the pool or add liquidity before
 | D. Uniswap v4 hook | Yes | Rewrite | Large | High until reviewed |
 | E. Accept | No | None | None | None |
 
-## If B is chosen
+## Steps for B
 
 1. Turn the prototype's attack tests into failing tests in `test/fork`.
 2. Free space in `TokenAuction`, then add the change.

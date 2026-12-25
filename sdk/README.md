@@ -217,9 +217,18 @@ await sdk.claim(tokenAddress);
 **Migration** pairs the auction's liquidity share of the raise with newly
 minted tokens and opens a 1% Uniswap v3 pool **at the auction's final price**,
 so there is no price jump to arbitrage. If someone initialised the pool
-beforehand below that price, migration raises it first; if above, the reserve's
-funds go in at or below the final price and its tokens above the pool's price,
-so neither can be traded against at a better price than the auction's. The
+beforehand below that price, migration raises it first; if above, only the
+reserve's funds go in, at or below the final price, and the contract holds the
+tokens. Once sales bring the pool back to the final price, anyone can add them:
+
+```typescript
+if ((await sdk.getHeldTokens(0n)) > 0n) {
+  await sdk.placeHeldTokens(0n); // reverts while the pool is still above it
+}
+```
+
+Either way, the reserve can't be traded against at a better price than the
+auction's. The
 position NFT stays in the auction contract forever, so the liquidity can never
 be pulled. Tokens Uniswap doesn't use are burned. Migration never pays the
 creator: if Uniswap refuses the position, it reverts and can be retried.
@@ -277,6 +286,8 @@ Early buyers pay less; later buyers pay more.
 | `applySellSlippage(netProceeds, slippageBps)` | The minimum payout `sellTokens` would send for a quoted sale. |
 | `migrate(auctionId)` | Open the Uniswap v3 pool at the final price, lock the liquidity, unlock the token. Anyone may call. |
 | `getMigration(auctionId)` | The pool address and position NFT id, or `null` before migration. |
+| `getHeldTokens(auctionId)` | Reserve tokens waiting for a pool that was opened above the final price; zero otherwise. |
+| `placeHeldTokens(auctionId)` | Add the held tokens to the pool and lock them. Reverts until the pool trades back to the final price. Anyone may call. |
 | `withdrawProceeds(auctionId)` | Pay the creator their share of the raise (what isn't reserved for liquidity). Creator-only, once. |
 | `collectFees(auctionId)` | Collect the pool's trading fees: the protocol's share accrues to the protocol and the rest is credited to the creator. Anyone may call. |
 | `claim(token)` | Withdraw everything credited to the connected account in `token`: a creator's share of pool fees. |

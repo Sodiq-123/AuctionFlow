@@ -24,6 +24,24 @@ contract RawMinter {
     }
 }
 
+/// Sells its tokens until the pool reaches a price, then stops.
+contract StoppingSeller is IUniswapV3SwapCallback {
+    function sellAndPlace(address pool, bool tokenIsToken0, uint160 limit, TokenAuction auction, uint256 id) external {
+        sell(pool, tokenIsToken0, limit);
+        auction.placeHeldTokens(id);
+    }
+
+    function sell(address pool, bool tokenIsToken0, uint160 limit) public {
+        IERC20 token = IERC20(tokenIsToken0 ? IPoolRaw(pool).token0() : IPoolRaw(pool).token1());
+        IUniswapV3Pool(pool).swap(address(this), tokenIsToken0, int256(token.balanceOf(address(this))), limit, "");
+    }
+
+    function uniswapV3SwapCallback(int256 owed0, int256 owed1, bytes calldata) external {
+        if (owed0 > 0) IERC20(IPoolRaw(msg.sender).token0()).transfer(msg.sender, uint256(owed0));
+        if (owed1 > 0) IERC20(IPoolRaw(msg.sender).token1()).transfer(msg.sender, uint256(owed1));
+    }
+}
+
 /// Attacks on migration found in review, against real Uniswap v3 on a Base
 /// mainnet fork. Each once worked; these keep them from coming back.
 abstract contract MigrateAttacksForkBase is MigrateForkBase {
@@ -158,7 +176,9 @@ abstract contract MigrateAttacksForkBase is MigrateForkBase {
         address pool = auction.poolOf(id);
         assertTrue(auction.positionId(id) != 0, "position placed");
         assertEq(auction.claimable(address(usdc), creator), 0, "nothing credited to the creator");
-        assertEq(token.balanceOf(address(auction)), 0, "spare tokens burned");
+        uint256 held = auction.heldTokens(id);
+        assertEq(token.balanceOf(address(auction)), held, "spare tokens burned");
+        assertEq(auction.custodied(address(token)), held, "held tokens are owed to the pool");
         assertGe(usdc.balanceOf(pool) + 2, _reserve(id), "the whole reserve is in the pool");
 
         // 0.01 USDC buys no more tokens than the auction price allows.
@@ -170,6 +190,215 @@ abstract contract MigrateAttacksForkBase is MigrateForkBase {
         uint256 sale = 1_000e18;
         uint256 received = _sellInto(pool, token, sale);
         assertGe(received, (sale * price * 96) / 100 / 1e36, "holders exit near the auction price");
+
+        // However the pool was opened, a sale back to the auction price is
+        // enough to give it an honest migration's depth.
+        if (held > 0) {
+            if (_poolPrice(pool, token) > price) _sellInto(pool, token, token.balanceOf(buyer) / 2);
+            if (_poolPrice(pool, token) > price) return; // more was parked than half the supply can buy
+            auction.placeHeldTokens(id);
+        }
+        _assertHonestDepth(id, pool, token, price);
+    }
+
+    /// 1 USDC buys at least 40% of what the auction price would give, and
+    /// never more: the reserve's tokens are for sale from that price up.
+    function _assertHonestDepth(uint256 id, address pool, AuctionToken token, uint256 price) internal {
+        // Back up through the payment side first, so only the token side is measured.
+        while (_poolPrice(pool, token) < price) _buyFrom(pool, token, 1e6);
+        uint256 got = _buyFrom(pool, token, 1e6);
+        assertLe(got * price, 1e6 * 1e36, "no tokens below the auction price");
+        assertGe(got * price, (1e6 * 1e36 * 40) / 100, "real depth above it");
+        assertEq(auction.heldTokens(id), 0);
+    }
+
+    // --- tokens held back -------------------------------------------------------
+
+    /// Open the pool at the end of Uniswap's range, and park one unit of USDC
+    /// above the target so no one can walk the empty pool back for free.
+    function _openAtExtreme(uint256 id) internal returns (AuctionToken token, address pool) {
+        token = _token(id);
+        bool t0 = _tokenIsToken0(token);
+        (address a, address b) = _sorted(token);
+        pool = NPM.createAndInitializePoolIfNecessary(
+            a, b, FEE, t0 ? 1461446703485210103287273052203988822378723970342 - 1 : 4295128739
+        );
+        RawMinter minter = new RawMinter();
+        usdc.mint(address(minter), 1e30);
+        int24 target = _tickAt(token, _sqrtPriceX96(_spot(id), t0));
+        int24 lo = t0 ? _ceilTick(target) + 200 : _floorTick(target) - 400;
+        minter.mint(pool, lo, lo + 200, 1e6);
+    }
+
+    /// The reserve's tokens once went above whatever price the pool was opened
+    /// at. At an extreme one they couldn't be placed and were burned, for
+    /// ~4.7M gas: 100 USDC then bought 0.99M tokens instead of 264M.
+    function test_attack_extremePoolPriceNoLongerStripsTheTokenSide() public {
+        uint256 id = _launchCheap();
+        uint256 price = _spot(id);
+        uint256 snapshot = vm.snapshotState();
+        auction.migrate(id);
+        usdc.mint(address(swapper), 100e6);
+        _sellInto(auction.poolOf(id), _token(id), 1_000_000e18);
+        uint256 honest = _buyFrom(auction.poolOf(id), _token(id), 100e6);
+        vm.revertToState(snapshot);
+
+        (AuctionToken token, address pool) = _openAtExtreme(id);
+        assertTrue(_migrateWithinGasCap(id), "migrates");
+        uint256 held = auction.heldTokens(id);
+        assertGt(held, 0, "tokens held, not burned");
+        vm.expectRevert("Pool above auction price");
+        auction.placeHeldTokens(id);
+
+        _sellInto(pool, token, 1_000_000e18);
+        vm.prank(attacker); // anyone may place them
+        auction.placeHeldTokens(id);
+        assertEq(auction.custodied(address(token)), 0, "nothing left owed");
+        assertLt(token.balanceOf(address(auction)), 1e18, "all of it is in the pool, bar rounding dust");
+        usdc.mint(address(swapper), 100e6);
+        uint256 got = _buyFrom(pool, token, 100e6);
+        assertApproxEqRel(got, honest, 0.03e18, "as deep as an honest pool");
+        assertLe(got * price, 101e6 * 1e36, "never below the auction price");
+
+        vm.expectRevert("Nothing held");
+        auction.placeHeldTokens(id);
+    }
+
+    /// Tokens can be transferred once migration is done, so anyone can fill
+    /// Uniswap's last tick with a dust of them. A position reaching it would be
+    /// refused from then on, and the tokens held for good.
+    function test_attack_fillingTheLastTickCannotBlockHeldTokens() public {
+        uint256 id = _launchCheap();
+        (AuctionToken token, address pool) = _openAtExtreme(id);
+        auction.migrate(id);
+        _sellInto(pool, token, 1_000_000e18);
+
+        bool t0 = _tokenIsToken0(token);
+        RawMinter minter = new RawMinter();
+        vm.prank(buyer);
+        token.transfer(address(minter), 1e18);
+        uint128 cap = IPoolRaw(pool).maxLiquidityPerTick();
+        (uint256 a0, uint256 a1) =
+            t0 ? minter.mint(pool, 887_000, 887_200, cap) : minter.mint(pool, -887_200, -887_000, cap);
+        assertLt(a0 + a1, 1e15, "costs a thousandth of a token");
+
+        auction.placeHeldTokens(id);
+        _assertHonestDepth(id, pool, token, _spot(id));
+    }
+
+    /// Pushing the price back up before the tokens go in only delays them:
+    /// the next sale clears it, and nothing is lost meanwhile.
+    function test_attack_raisingThePriceAgainOnlyDelaysHeldTokens() public {
+        uint256 id = _launchCheap();
+        (AuctionToken token, address pool) = _openAtExtreme(id);
+        auction.migrate(id);
+        uint256 held = auction.heldTokens(id);
+        for (uint256 i; i < 3; i++) {
+            _sellInto(pool, token, 1_000_000e18);
+            _buyFrom(pool, token, 1e6); // buys it all and runs to the end of the range
+            vm.expectRevert("Pool above auction price");
+            auction.placeHeldTokens(id);
+        }
+        assertEq(auction.heldTokens(id), held, "still all there");
+        _sellInto(pool, token, 2_000_000e18);
+        auction.placeHeldTokens(id);
+        _assertHonestDepth(id, pool, token, _spot(id));
+    }
+
+    /// Selling and placing in one transaction leaves no gap to raise the price
+    /// in, however determined the attacker.
+    function test_heldTokens_sellAndPlaceInOneTransaction() public {
+        uint256 id = _launchCheap();
+        (AuctionToken token, address pool) = _openAtExtreme(id);
+        auction.migrate(id);
+        StoppingSeller seller = new StoppingSeller();
+        vm.prank(buyer);
+        token.transfer(address(seller), 1_000_000e18);
+        bool t0 = _tokenIsToken0(token);
+        seller.sellAndPlace(pool, t0, _sqrtPriceX96(_spot(id), t0), auction, id);
+        _assertHonestDepth(id, pool, token, _spot(id));
+    }
+
+    /// 620 parked ranges take more gas to sell through than one transaction
+    /// has, but a sale can stop part way and the next carry on.
+    function test_attack_parkedRangesAreClearedOverSeveralSales() public {
+        uint256 id = _launchCheap();
+        AuctionToken token = _token(id);
+        bool t0 = _tokenIsToken0(token);
+        int24 target = _tickAt(token, _sqrtPriceX96(_spot(id), t0));
+        address pool = _preInitialize(token, _spot(id) * 1_000_000);
+        RawMinter minter = new RawMinter();
+        usdc.mint(address(minter), 1e30);
+        int24 start = t0 ? _ceilTick(target) : _floorTick(target);
+        for (uint256 i; i < 620; i++) {
+            int24 lo = t0 ? start + int24(int256(i)) * 200 : start - int24(int256(i + 1)) * 200;
+            minter.mint(pool, lo, lo + 200, 1);
+        }
+        assertTrue(_migrateWithinGasCap(id), "migrates");
+
+        StoppingSeller seller = new StoppingSeller();
+        vm.prank(buyer);
+        token.transfer(address(seller), 1_000_000e18);
+        for (uint256 factor = 1_000; factor > 0; factor /= 1_000) {
+            uint160 limit = _sqrtPriceX96((_spot(id) * factor * 99) / 100, t0);
+            (bool ok,) = address(seller).call{gas: TX_GAS}(abi.encodeCall(seller.sell, (pool, t0, limit)));
+            assertTrue(ok, "each sale fits in one transaction");
+        }
+        auction.placeHeldTokens(id);
+        _assertHonestDepth(id, pool, token, _spot(id));
+    }
+
+    /// Held tokens can't be swept, claimed or collected, whatever happens in
+    /// between: the only way out is into the position.
+    function testFuzz_heldTokens_onlyLeaveIntoThePosition(uint256 seed) public {
+        uint256 id = _launchCheap();
+        (AuctionToken token, address pool) = _openAtExtreme(id);
+        auction.migrate(id);
+        uint256 held = auction.heldTokens(id);
+        for (uint256 i; i < 8; i++) {
+            uint256 action = uint256(keccak256(abi.encode(seed, i))) % 6;
+            if (action == 0) _sellInto(pool, token, 1_000_000e18);
+            if (action == 1) {
+                _sellInto(pool, token, 1e18); // a pool already at the end of its range refuses buys
+                _buyFrom(pool, token, 1e6);
+            }
+            if (action == 2) auction.collectFees(id);
+            if (action == 3) try auction.sweep(IERC20(address(token)), attacker) {} catch {}
+            if (action == 4) try auction.claimProtocolFees(IERC20(address(token))) {} catch {}
+            if (action == 5) {
+                vm.prank(creator);
+                try auction.claim(IERC20(address(token))) {} catch {}
+            }
+            assertEq(auction.heldTokens(id), held, "untouched");
+            assertGe(token.balanceOf(address(auction)), auction.custodied(address(token)), "custody covered");
+            assertGe(auction.custodied(address(token)), held, "still owed");
+        }
+        _sellInto(pool, token, 100_000_000e18);
+        uint256 inPool = token.balanceOf(pool);
+        auction.placeHeldTokens(id);
+        assertApproxEqAbs(token.balanceOf(pool) - inPool, held, 1e18, "all of it goes into the pool");
+        assertGe(token.balanceOf(address(auction)), auction.custodied(address(token)), "custody covered");
+    }
+
+    /// Migration is open to any caller, who picks its gas limit. Too little
+    /// must fail outright, never leave the token side worse off.
+    function test_attack_lowGasCannotChangeTheOutcome() public {
+        uint256 id = _launchCheap();
+        AuctionToken token = _token(id);
+        _preInitialize(token, (_spot(id) * 10_001) / 10_000); // tokens placed in a second position at once
+        uint256 snapshot = vm.snapshotState();
+        auction.migrate(id);
+        uint256 held = auction.heldTokens(id);
+        uint256 completed;
+        for (uint256 g = 700_000; g < 3_000_000; g += 20_000) {
+            vm.revertToState(snapshot);
+            snapshot = vm.snapshotState();
+            (bool ok,) = address(auction).call{gas: g}(abi.encodeCall(auction.migrate, (id)));
+            if (!ok) continue;
+            completed++;
+            assertEq(auction.heldTokens(id), held, "same outcome at any gas");
+        }
+        assertGt(completed, 0);
     }
 
     // --- the tick estimate ----------------------------------------------------

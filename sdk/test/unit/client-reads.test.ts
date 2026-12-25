@@ -1,5 +1,13 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
-import { encodeFunctionResult, getAddress, type Hex } from "viem";
+import {
+  createWalletClient,
+  custom,
+  decodeFunctionData,
+  encodeFunctionResult,
+  getAddress,
+  type Hex,
+} from "viem";
+import { baseSepolia } from "viem/chains";
 import { AuctionFlowSDK } from "../../src/client";
 import { tokenAuctionAbi } from "../../src/abis/token-auction";
 import { AuctionState } from "../../src/types";
@@ -19,13 +27,8 @@ const config = {
 
 afterEach(() => vi.unstubAllGlobals());
 
-/** An SDK whose RPC answers eth_call with a real ABI-encoded `auctions` result. */
-function sdkReturning(state: number, totalRaised: bigint, totalSold: bigint) {
-  const data: Hex = encodeFunctionResult({
-    abi: tokenAuctionAbi,
-    functionName: "auctions",
-    result: [config, state, totalRaised, totalSold],
-  });
+/** An SDK whose RPC answers every eth_call with `data`. */
+function sdkAnswering(data: Hex) {
   vi.stubGlobal("fetch", async (_url: string, init: { body: string }) => {
     const { id, method } = JSON.parse(init.body);
     if (method !== "eth_call") throw new Error(`unexpected ${method}`);
@@ -34,6 +37,17 @@ function sdkReturning(state: number, totalRaised: bigint, totalSold: bigint) {
     });
   });
   return new AuctionFlowSDK({ chainId: 84532, rpcUrl: "http://rpc.test" });
+}
+
+/** An SDK whose RPC answers eth_call with a real ABI-encoded `auctions` result. */
+function sdkReturning(state: number, totalRaised: bigint, totalSold: bigint) {
+  return sdkAnswering(
+    encodeFunctionResult({
+      abi: tokenAuctionAbi,
+      functionName: "auctions",
+      result: [config, state, totalRaised, totalSold],
+    })
+  );
 }
 
 // The `auctions` getter has several return values, which viem decodes as an
@@ -63,5 +77,34 @@ describe("getAuction", () => {
     expect(quote.cost).toBe(1_200_000n); // 1.20 USDC, as on Base Sepolia
     expect(quote.fee).toBe(12_000n);
     expect(quote.fillsAuction).toBe(false);
+  });
+});
+
+describe("held tokens", () => {
+  it("reads how many are waiting for the pool", async () => {
+    const data = encodeFunctionResult({ abi: tokenAuctionAbi, functionName: "heldTokens", result: 264n * P });
+    expect(await sdkAnswering(data).getHeldTokens(3n)).toBe(264n * P);
+  });
+
+  it("sends placeHeldTokens for the auction", async () => {
+    let sent: { to: Hex; data: Hex } | undefined;
+    const walletClient = createWalletClient({
+      account: config.creator,
+      chain: baseSepolia,
+      transport: custom({
+        request: async ({ method, params }) => {
+          if (method === "eth_chainId") return "0x14a34";
+          if (method !== "eth_sendTransaction") throw new Error(`unexpected ${method}`);
+          sent = params[0];
+          return `0x${"ab".repeat(32)}`;
+        },
+      }),
+    });
+    const sdk = new AuctionFlowSDK({ chainId: 84532, rpcUrl: "http://rpc.test", walletClient });
+    await sdk.placeHeldTokens(3n);
+    expect(decodeFunctionData({ abi: tokenAuctionAbi, data: sent!.data })).toEqual({
+      functionName: "placeHeldTokens",
+      args: [3n],
+    });
   });
 });
