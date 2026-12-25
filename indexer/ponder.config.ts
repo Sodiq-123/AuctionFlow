@@ -4,8 +4,8 @@ import { getAbiItem } from "viem";
 import { TokenAuctionAbi } from "./abis/TokenAuction";
 import { AuctionTokenAbi, UniswapV3PoolAbi } from "./abis/children";
 
-const TOKEN_AUCTION = "0xad786651dcf1405bf636ce7dcdc9c8afbab420c2";
-const START_BLOCK = 54923635;
+const TOKEN_AUCTION = "0x90ae8adfe275ab923b4f74c3958552ffb66b3547";
+const START_BLOCK = 76536990;
 
 export default createConfig({
   chains: {

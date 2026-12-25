@@ -111,7 +111,19 @@ describe("AuctionFlowSDK construction", () => {
     });
     expect(sdk.chainId).toBe(84532);
     expect(sdk.auctionAddress).toBe(
-      "0xad786651dcf1405bf636ce7dcdc9c8afbab420c2"
+      "0x90ae8adfe275ab923b4f74c3958552ffb66b3547"
     );
+    expect(sdk.placerAddress).toBe("0xde25da4f2da77518db37351b90b33edf7ee477cd");
+  });
+
+  it("doesn't pair the built-in placer with another deployment", () => {
+    const params = {
+      chainId: 84532,
+      rpcUrl: "https://sepolia.base.org",
+      auctionAddress: "0x00000000000000000000000000000000000000A1",
+    } as const;
+    const placerAddress = "0x00000000000000000000000000000000000000b2";
+    expect(new AuctionFlowSDK(params).placerAddress).toBeNull();
+    expect(new AuctionFlowSDK({ ...params, placerAddress }).placerAddress).toBe(placerAddress);
   });
 });

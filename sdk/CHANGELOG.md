@@ -1,5 +1,24 @@
 # auctionflow-sdk
 
+## 3.2.0
+
+### Minor Changes
+
+- 971758b: Add `getHeldTokens` and `placeHeldTokens`, for the contract that holds the
+  reserve's tokens back when someone opened the pool above the auction's final
+  price, instead of placing them out of reach. They need that contract: earlier
+  deployments don't have either function.
+- Add `sellAndPlaceHeldTokens`, `placerAddress` and `heldTokensPlacerAbi`, for the
+  HeldTokensPlacer contract: it brings the pool back to the final price and
+  places the held tokens in one transaction, so no one can push the price up
+  in between.
+
+### Patch Changes
+
+- Base Sepolia now points at `0x90aE8adfE275aB923B4f74c3958552ffB66b3547`, the
+  deployment that holds the reserve's tokens back when the pool was opened too
+  high.
+
 ## 3.1.0
 
 ### Minor Changes

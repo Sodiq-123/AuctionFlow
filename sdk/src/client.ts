@@ -12,9 +12,10 @@ import {
 } from "viem";
 import { AuctionBuilder } from "./builders/auction-builder";
 import { AuctionConfig, AuctionData, BuyQuote, LaunchPreset, MigrationInfo, SellQuote, SupportedChainId } from "./types";
-import { AUCTION_ADDRESSES, WETH_ADDRESSES } from "./constants/addresses";
+import { AUCTION_ADDRESSES, PLACER_ADDRESSES, WETH_ADDRESSES } from "./constants/addresses";
 import { DEFAULT_LIQUIDITY_BPS } from "./constants/protocol";
 import { tokenAuctionAbi } from "./abis/token-auction";
+import { heldTokensPlacerAbi } from "./abis/held-tokens-placer";
 import {
   applySellSlippage,
   applySlippage,
@@ -30,6 +31,8 @@ export class AuctionFlowSDK {
   public readonly publicClient: PublicClient;
   public readonly walletClient?: WalletClient;
   public readonly auctionAddress: Address;
+  /** The HeldTokensPlacer for this deployment, or null if none is known. */
+  public readonly placerAddress: Address | null;
   public readonly chainId: SupportedChainId;
   private readonly chain: Chain;
 
@@ -38,6 +41,7 @@ export class AuctionFlowSDK {
     rpcUrl: string;
     walletClient?: WalletClient;
     auctionAddress?: Address;
+    placerAddress?: Address;
   }) {
     this.chainId = params.chainId;
     this.chain = CHAINS[params.chainId];
@@ -59,6 +63,11 @@ export class AuctionFlowSDK {
           `Pass \`auctionAddress\` to use your own deployment.`
       );
     }
+
+    // The built-in placer only serves the built-in deployment.
+    const builtIn = this.auctionAddress.toLowerCase() === AUCTION_ADDRESSES[params.chainId].toLowerCase();
+    const placer = params.placerAddress ?? (builtIn ? PLACER_ADDRESSES[params.chainId] : zeroAddress);
+    this.placerAddress = placer === zeroAddress ? null : placer;
 
     this.publicClient = createPublicClient({
       chain: this.chain,
@@ -313,6 +322,29 @@ export class AuctionFlowSDK {
    */
   async placeHeldTokens(auctionId: bigint): Promise<Hash> {
     return this.write("placeHeldTokens", [auctionId]);
+  }
+
+  /**
+   * Bring the pool down to the auction's final price by selling as few of the
+   * connected account's tokens as that takes, and place the held tokens, in
+   * one transaction: with two, someone can push the price back up in between.
+   * Approve `placerAddress` for `maxTokens` first. Reverts, selling nothing,
+   * if `maxTokens` isn't enough. No token sells below the final price, before
+   * the pool's 1% fee, and the payment arrives in the auction's payment token
+   * (WETH for an ETH-priced one).
+   */
+  async sellAndPlaceHeldTokens(auctionId: bigint, maxTokens: bigint): Promise<Hash> {
+    if (!this.walletClient) throw new Error("Wallet client required");
+    if (!this.placerAddress) throw new Error("No HeldTokensPlacer for this deployment. Pass `placerAddress`.");
+    // Simulated first, so a sale that is too small fails before the wallet asks.
+    const { request } = await this.publicClient.simulateContract({
+      account: this.walletClient.account!,
+      address: this.placerAddress,
+      abi: heldTokensPlacerAbi,
+      functionName: "sellAndPlace",
+      args: [auctionId, maxTokens],
+    });
+    return this.walletClient.writeContract({ ...request, chain: this.chain });
   }
 
   /**

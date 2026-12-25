@@ -1,5 +1,6 @@
 pragma solidity ^0.8.24;
 
+import "../../src/HeldTokensPlacer.sol";
 import "./TokenAuction.migrate.fork.t.sol";
 import "../../src/ReservePlacement.sol";
 
@@ -26,12 +27,7 @@ contract RawMinter {
 
 /// Sells its tokens until the pool reaches a price, then stops.
 contract StoppingSeller is IUniswapV3SwapCallback {
-    function sellAndPlace(address pool, bool tokenIsToken0, uint160 limit, TokenAuction auction, uint256 id) external {
-        sell(pool, tokenIsToken0, limit);
-        auction.placeHeldTokens(id);
-    }
-
-    function sell(address pool, bool tokenIsToken0, uint160 limit) public {
+    function sell(address pool, bool tokenIsToken0, uint160 limit) external {
         IERC20 token = IERC20(tokenIsToken0 ? IPoolRaw(pool).token0() : IPoolRaw(pool).token1());
         IUniswapV3Pool(pool).swap(address(this), tokenIsToken0, int256(token.balanceOf(address(this))), limit, "");
     }
@@ -305,18 +301,101 @@ abstract contract MigrateAttacksForkBase is MigrateForkBase {
         _assertHonestDepth(id, pool, token, _spot(id));
     }
 
-    /// Selling and placing in one transaction leaves no gap to raise the price
-    /// in, however determined the attacker.
-    function test_heldTokens_sellAndPlaceInOneTransaction() public {
+    // --- selling and placing in one transaction ------------------------------
+
+    function _placer(uint256 allowance) internal returns (HeldTokensPlacer placer) {
+        placer = new HeldTokensPlacer(auction);
+        AuctionToken token = _token(0);
+        vm.prank(buyer);
+        token.approve(address(placer), allowance);
+    }
+
+    /// Nothing can come between the sale and the placement, and the caller
+    /// parts with no more than the sale needed, at the auction price or better.
+    function testFuzz_placer_sellsOnlyWhatIsNeededAndPlaces(uint256 parked, uint256 premiumBps) public {
+        uint256 id = _launchCheap();
+        AuctionToken token = _token(id);
+        uint256 price = _spot(id);
+        premiumBps = bound(premiumBps, 500, 10_000_000); // 5% to 1,000x above
+        _park(token, price, premiumBps, bound(parked, 1e3, 5e6)); // up to 5 USDC
+        auction.migrate(id);
+        assertGt(auction.heldTokens(id), 0, "tokens held");
+        address pool = auction.poolOf(id);
+
+        uint256 tokensBefore = token.balanceOf(buyer);
+        uint256 usdcBefore = usdc.balanceOf(buyer);
+        HeldTokensPlacer placer = _placer(tokensBefore);
+        vm.prank(buyer);
+        (uint256 sold, uint256 received) = placer.sellAndPlace(id, tokensBefore);
+
+        assertEq(tokensBefore - token.balanceOf(buyer), sold, "only what was sold is taken");
+        assertEq(usdc.balanceOf(buyer) - usdcBefore, received, "the caller is paid");
+        assertGe((received + 2) * 1e36, (sold * price * 989) / 1000, "auction price or better, less the 1% fee");
+        assertEq(token.balanceOf(address(placer)) + usdc.balanceOf(address(placer)), 0, "keeps nothing");
+        _assertHonestDepth(id, pool, token, price);
+    }
+
+    function test_placer_worksAtTheExtremePrice() public {
         uint256 id = _launchCheap();
         (AuctionToken token, address pool) = _openAtExtreme(id);
         auction.migrate(id);
-        StoppingSeller seller = new StoppingSeller();
+        HeldTokensPlacer placer = _placer(type(uint256).max);
         vm.prank(buyer);
-        token.transfer(address(seller), 1_000_000e18);
-        bool t0 = _tokenIsToken0(token);
-        seller.sellAndPlace(pool, t0, _sqrtPriceX96(_spot(id), t0), auction, id);
+        placer.sellAndPlace(id, 1_000_000e18);
         _assertHonestDepth(id, pool, token, _spot(id));
+
+        vm.prank(buyer);
+        vm.expectRevert("Nothing held");
+        placer.sellAndPlace(id, 1_000_000e18);
+    }
+
+    /// Too small a sale reverts whole, so the caller never sells for nothing.
+    function test_placer_revertsWithoutSellingWhenItIsNotEnough() public {
+        uint256 id = _launchCheap();
+        AuctionToken token = _token(id);
+        _park(token, _spot(id), 100_000, 1_000_000e6);
+        auction.migrate(id);
+        uint256 before = token.balanceOf(buyer);
+        HeldTokensPlacer placer = _placer(type(uint256).max);
+        vm.startPrank(buyer);
+        vm.expectRevert("Pool above auction price");
+        placer.sellAndPlace(id, 1e18);
+        vm.expectRevert("Pool above auction price");
+        placer.sellAndPlace(id, 0);
+        vm.expectRevert("Amount too large");
+        placer.sellAndPlace(id, type(uint256).max);
+        vm.stopPrank();
+        assertEq(token.balanceOf(buyer), before, "nothing sold");
+    }
+
+    /// Once the price is back, no tokens are needed at all.
+    function test_placer_placesWithoutSellingOnceThePriceIsBack() public {
+        uint256 id = _launchCheap();
+        (AuctionToken token, address pool) = _openAtExtreme(id);
+        auction.migrate(id);
+        _sellInto(pool, token, 1_000_000e18);
+        HeldTokensPlacer placer = new HeldTokensPlacer(auction);
+        vm.prank(attacker);
+        (uint256 sold,) = placer.sellAndPlace(id, 0);
+        assertEq(sold, 0);
+        assertEq(auction.heldTokens(id), 0);
+    }
+
+    /// The callback spends allowances, so only the pool being sold into, and
+    /// only during that sale, may call it.
+    function test_placer_callbackRejectsStrangers() public {
+        uint256 id = _launchCheap();
+        (AuctionToken token, address pool) = _openAtExtreme(id);
+        auction.migrate(id);
+        HeldTokensPlacer placer = _placer(type(uint256).max);
+        bytes memory data = abi.encode(address(token), buyer);
+        vm.prank(attacker);
+        vm.expectRevert("Unauthorized callback");
+        placer.uniswapV3SwapCallback(1e18, 0, data);
+        // Outside a sale even the pool is refused.
+        vm.prank(pool);
+        vm.expectRevert("Unauthorized callback");
+        placer.uniswapV3SwapCallback(1e18, 0, data);
     }
 
     /// 620 parked ranges take more gas to sell through than one transaction

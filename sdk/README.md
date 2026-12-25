@@ -227,6 +227,15 @@ if ((await sdk.getHeldTokens(0n)) > 0n) {
 }
 ```
 
+A holder can also do both at once, which leaves no moment for anyone to push
+the price back up. It sells only what it needs of `maxTokens`, never below the
+final price (before the pool's 1% fee), and reverts if that isn't enough:
+
+```typescript
+// First approve sdk.placerAddress to spend maxTokens of the auction's token.
+await sdk.sellAndPlaceHeldTokens(0n, maxTokens);
+```
+
 Either way, the reserve can't be traded against at a better price than the
 auction's. The
 position NFT stays in the auction contract forever, so the liquidity can never
@@ -268,7 +277,7 @@ Early buyers pay less; later buyers pay more.
 
 | Member | Description |
 | --- | --- |
-| `new AuctionFlowSDK({ chainId, rpcUrl, walletClient?, auctionAddress? })` | Construct against a supported chain. `auctionAddress` overrides the built-in deployment; without it, a chain with no canonical deployment throws. |
+| `new AuctionFlowSDK({ chainId, rpcUrl, walletClient?, auctionAddress?, placerAddress? })` | Construct against a supported chain. `auctionAddress` overrides the built-in deployment; without it, a chain with no canonical deployment throws. |
 | `launch(name, symbol, metadataURI?, paymentToken?)` | One-click launch with the protocol's standard preset for `paymentToken` (default WETH). Requires a wallet client. |
 | `getLaunchPreset(paymentToken)` | The standard launch for `paymentToken`, or `null` if none is configured. |
 | `buildAuction()` | Returns an `AuctionBuilder` (fluent config builder). |
@@ -288,6 +297,7 @@ Early buyers pay less; later buyers pay more.
 | `getMigration(auctionId)` | The pool address and position NFT id, or `null` before migration. |
 | `getHeldTokens(auctionId)` | Reserve tokens waiting for a pool that was opened above the final price; zero otherwise. |
 | `placeHeldTokens(auctionId)` | Add the held tokens to the pool and lock them. Reverts until the pool trades back to the final price. Anyone may call. |
+| `sellAndPlaceHeldTokens(auctionId, maxTokens)` | Sell up to `maxTokens` to bring the pool back to the final price, and place the held tokens in the same transaction. Needs an approval for `placerAddress`. |
 | `withdrawProceeds(auctionId)` | Pay the creator their share of the raise (what isn't reserved for liquidity). Creator-only, once. |
 | `collectFees(auctionId)` | Collect the pool's trading fees: the protocol's share accrues to the protocol and the rest is credited to the creator. Anyone may call. |
 | `claim(token)` | Withdraw everything credited to the connected account in `token`: a creator's share of pool fees. |

@@ -30,7 +30,7 @@ An open-source token launchpad for EVM chains: launch a token in one call, trade
                Base + Base Sepolia
 ```
 
-**Deployed contract (Base Sepolia):** [`0xAD786651DcF1405bf636CE7dcDC9c8aFBab420c2`](https://sepolia.basescan.org/address/0xAD786651DcF1405bf636CE7dcDC9c8aFBab420c2), owned by a [Safe multisig](https://sepolia.basescan.org/address/0xAF5720976293406F94905cc5E60CA8c431eff2D3)
+**Deployed contract (Base Sepolia):** [`0x90aE8adfE275aB923B4f74c3958552ffB66b3547`](https://sepolia.basescan.org/address/0x90aE8adfE275aB923B4f74c3958552ffB66b3547), owned by a [Safe multisig](https://sepolia.basescan.org/address/0xAF5720976293406F94905cc5E60CA8c431eff2D3)
 
 ---
 
@@ -158,7 +158,7 @@ An auction's life:
 1. **Launch.** One call creates the token, either with the protocol's standard preset for a payment token (`launch(name, symbol, metadataURI, paymentToken)`, in ETH or USDC) or with custom curve parameters (`createAuction`). Trading starts immediately.
 2. **Trading on the curve.** Anyone can buy, and sell back to the curve, with slippage bounds (`maxCost`, `minProceeds`). Tokens priced in WETH trade in plain ETH (`buyTokensWithETH`, `sellTokensForETH`): the contract wraps and unwraps it in the same call, and refunds what a buy doesn't use. Buys round up and sells round down, so the contract can always buy back every outstanding token. Tokens can't be transferred until graduation; selling back is how holders exit.
 3. **Graduation.** The purchase that reaches the threshold (`maxRaise`) is partially filled and closes the curve.
-4. **Migration.** Anyone calls `migrate`. A creator-chosen share of the raise (20–100%) is paired with newly minted tokens in a 1% Uniswap v3 pool at the auction's final price, and the position is locked in the contract forever. The token unlocks for trading. If someone opened the pool above that price beforehand, the tokens are held back until it trades down to it, and anyone can then add them with `placeHeldTokens`.
+4. **Migration.** Anyone calls `migrate`. A creator-chosen share of the raise (20–100%) is paired with newly minted tokens in a 1% Uniswap v3 pool at the auction's final price, and the position is locked in the contract forever. The token unlocks for trading. If someone opened the pool above that price beforehand, the tokens are held back until it trades down to it, and anyone can then add them with `placeHeldTokens`. A holder can do both in one transaction through `HeldTokensPlacer`.
 5. **Payouts.** The creator withdraws the rest of the raise. Anyone can collect the pool's trading fees; the creator claims their share, and the protocol's share is paid to its fee recipient. Payouts are claimed rather than sent, so no recipient can block a trade or a migration.
 
 New launches can only be priced in payment tokens the owner has approved (USDC and WETH). The owner can pause new launches and curve buys in an emergency, but never selling back, migration, withdrawals or claims.
@@ -171,6 +171,7 @@ contracts/src/
 ├── BondingCurve.sol             Pure math library (integral of linear curve, rounded up)
 ├── TokenAuction.sol             Main auction contract: sale, migration, payouts
 ├── ReservePlacement.sol         Library: where migration places the reserve in the pool
+├── HeldTokensPlacer.sol         Standalone helper: sells into a pool opened too high and places the held tokens
 ├── interfaces/IUniswapV3.sol    The Uniswap v3 calls migration needs
 └── interfaces/IWETH9.sol        Wrapped ether, for paying in ETH
 ```
@@ -199,6 +200,16 @@ NEW_OWNER=<your Safe> forge script script/Deploy.s.sol \
 ```
 
 One broadcast deploys and configures the contract: USDC and WETH allowed, a 1% protocol fee and a 20% share of pool fees (`DEFAULT_FEE_BPS`, `LP_FEE_SHARE_BPS`), and on Base Sepolia the standard launch presets (10 USDC and 0.01 ETH goals). With `NEW_OWNER` set it starts the ownership handover, which the Safe completes by calling `acceptOwnership`.
+
+Then deploy the helper for it. Its address follows from the `TokenAuction` address, so the dry run (without `--broadcast`) already shows it:
+
+```bash
+AUCTION=<TokenAuction address> forge script script/DeployPlacer.s.sol \
+  --rpc-url $BASE_SEPOLIA_RPC_URL \
+  --account deployer \
+  --broadcast \
+  --verify
+```
 
 ---
 

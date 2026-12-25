@@ -2,9 +2,9 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { erc20Abi, type Address } from "viem";
-import { useAccount, usePublicClient, useSwitchChain, useWalletClient, useWriteContract } from "wagmi";
-import { AuctionState, type AuctionData } from "auctionflow-sdk";
+import { erc20Abi, formatUnits, zeroAddress, type Address } from "viem";
+import { useAccount, usePublicClient, useSimulateContract, useSwitchChain, useWalletClient, useWriteContract } from "wagmi";
+import { AuctionState, tokenAuctionAbi, type AuctionData } from "auctionflow-sdk";
 import { chain, explorerUrl, isWeth, uniswap } from "@/lib/config";
 import { readSdk, writeSdk } from "@/lib/sdk";
 import { useTx, type TxStep } from "@/lib/tx";
@@ -297,11 +297,14 @@ function PayoutRow(props: { title: string; amount: string; action: string; disab
  * Someone opened the pool above the final price before the move, so the
  * contract is holding the coins meant for it. Shown until they are added.
  */
-export function PlaceHeldTokens({ auction, symbol }: { auction: AuctionData; symbol: string }) {
-  const { address } = useAccount();
+export function PlaceHeldTokens({ auction, symbol, payment }: { auction: AuctionData; symbol: string; payment: Payment }) {
+  const { address, chainId } = useAccount();
   const { data: walletClient } = useWalletClient();
-  const { status, run, busy } = useTx();
+  const { writeContractAsync } = useWriteContract();
+  const { switchChain } = useSwitchChain();
+  const { status, run, busy, reset } = useTx();
   const [signIn, setSignIn] = useState(false);
+  const [input, setInput] = useState<string | null>(null);
 
   // Fails on deployments older than held tokens, which hides the card.
   const { data: held } = useQuery({
@@ -310,21 +313,89 @@ export function PlaceHeldTokens({ auction, symbol }: { auction: AuctionData; sym
     refetchInterval: 15_000,
     retry: false,
   });
+  // Succeeds once the price is back, when no sale is needed.
+  const { isSuccess: ready } = useSimulateContract({
+    address: readSdk.auctionAddress,
+    abi: tokenAuctionAbi,
+    functionName: "placeHeldTokens",
+    args: [auction.id],
+    query: { enabled: !!held, refetchInterval: 15_000, retry: false },
+  });
+  const placer = readSdk.placerAddress;
+  const { balance, allowance } = useWalletFunds(auction.token, placer ?? zeroAddress);
+
   if (!held) return status.state === "done" ? <TxStatusView status={status} doneText="Added. They're locked in the pool." /> : null;
 
+  const wrongChain = !!address && chainId !== chain.id;
+  const text = input ?? (balance ? formatUnits(balance, 18) : "");
+  const maxTokens = parseInput(text, 18);
+  const canSell = !!placer && !!balance;
+  const insufficient = maxTokens !== null && balance !== undefined && maxTokens > balance;
+  const canSubmit = !!walletClient && !busy && (ready || (canSell && maxTokens !== null && !insufficient));
+
+  async function submit() {
+    const sdk = writeSdk(walletClient!);
+    if (ready) return run([{ label: "Add coins", send: () => sdk.placeHeldTokens(auction.id) }]);
+    const steps: TxStep[] = [];
+    if ((allowance ?? 0n) < maxTokens!) {
+      steps.push({
+        label: `Allow ${symbol}`,
+        send: () => writeContractAsync({ address: auction.token, abi: erc20Abi, functionName: "approve", args: [placer!, maxTokens!] }),
+      });
+    }
+    steps.push({ label: "Sell and add coins", send: () => sdk.sellAndPlaceHeldTokens(auction.id, maxTokens!) });
+    return run(steps);
+  }
+
+  const label = !address
+    ? "Sign in to add them"
+    : wrongChain
+      ? `Switch to ${chain.name}`
+      : ready
+        ? "Add them to the pool"
+        : !canSell
+          ? "Waiting for the price"
+          : insufficient
+            ? `Not enough ${symbol}`
+            : "Sell and add them";
+
   return (
-    <section className="card flex flex-col gap-3 p-5">
+    <section className="card flex flex-col gap-3 p-5" aria-label="Coins waiting for the pool">
       <h2 className="text-base font-extrabold">Coins waiting for the pool</h2>
       <p className="text-sm leading-relaxed text-muted">
-        Someone set this pool&apos;s price too high before the move, so {formatToken(held, 18)} {symbol} are held back. Once
-        sales bring the price down to where the curve ended, anyone can add them. Until then, buying may cost far more than it should.
+        Someone set this pool&apos;s price too high before the move, so {formatToken(held, 18)} {symbol} are held back.{" "}
+        {ready
+          ? "The price is back where the curve ended, so anyone can add them now."
+          : `Until the price is back where the curve ended, buying may cost far more than it should. Anyone holding ${symbol} can fix that.`}
       </p>
+      {!ready && canSell && (
+        <label className="flex flex-col gap-2 text-sm font-bold">
+          Most you&apos;re willing to sell
+          <span className="flex h-12 items-center gap-2.5 rounded-2xl bg-ground px-4 shadow-[inset_0_0_0_2px_var(--color-line)] focus-within:shadow-[inset_0_0_0_2px_var(--color-blue)]">
+            <input
+              inputMode="decimal"
+              placeholder="0"
+              value={text}
+              onChange={(e) => {
+                setInput(e.target.value.trim());
+                reset();
+              }}
+              className="min-w-0 flex-1 bg-transparent font-extrabold outline-none"
+            />
+            <b>{symbol}</b>
+          </span>
+          <span className="text-[13px] leading-snug font-normal text-muted">
+            Only what it takes to bring the price back is sold, never below the curve&apos;s final price before the 1% pool fee. You&apos;re paid in{" "}
+            {isWeth(payment.address) ? "wrapped ETH" : payment.label}. If this isn&apos;t enough, nothing is sold.
+          </span>
+        </label>
+      )}
       <button
-        onClick={() => (address ? run([{ label: "Add coins", send: () => writeSdk(walletClient!).placeHeldTokens(auction.id) }]) : setSignIn(true))}
-        disabled={busy || (!!address && !walletClient)}
+        onClick={() => (!address ? setSignIn(true) : wrongChain ? switchChain({ chainId: chain.id }) : submit())}
+        disabled={!!address && !wrongChain && !canSubmit}
         className="btn btn-tint h-12 [--edge:4px]"
       >
-        {busy ? "Adding…" : address ? "Add them to the pool" : "Sign in to add them"}
+        {busy ? "Adding…" : label}
       </button>
       <TxStatusView status={status} />
       <SignInSheet open={signIn} onClose={() => setSignIn(false)} />

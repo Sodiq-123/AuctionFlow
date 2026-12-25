@@ -127,7 +127,7 @@ export function TokenView({ id }: { id: string }) {
         )}
         {auction.state === AuctionState.COMPLETED && <MoveToUniswap auction={auction} name={row.name} />}
         {migrated && row.poolAddress && <UniswapTrade auction={auction} symbol={row.symbol} payment={payment} />}
-        {migrated && row.poolAddress && <PlaceHeldTokens auction={auction} symbol={row.symbol} />}
+        {migrated && row.poolAddress && <PlaceHeldTokens auction={auction} symbol={row.symbol} payment={payment} />}
         <Payouts auction={auction} symbol={row.symbol} payment={payment} />
         {migrated && row.poolAddress && <CollectFees auction={auction} />}
 
