@@ -364,6 +364,11 @@ export const tokenAuctionAbi = [
             "internalType": "uint256"
           }
         ]
+      },
+      {
+        "name": "expectedTerms",
+        "type": "uint256",
+        "internalType": "uint256"
       }
     ],
     "outputs": [
@@ -510,6 +515,11 @@ export const tokenAuctionAbi = [
         "name": "paymentToken",
         "type": "address",
         "internalType": "address"
+      },
+      {
+        "name": "expectedTerms",
+        "type": "uint256",
+        "internalType": "uint256"
       }
     ],
     "outputs": [
@@ -763,7 +773,7 @@ export const tokenAuctionAbi = [
     "name": "renounceOwnership",
     "inputs": [],
     "outputs": [],
-    "stateMutability": "nonpayable"
+    "stateMutability": "pure"
   },
   {
     "type": "function",
@@ -930,6 +940,19 @@ export const tokenAuctionAbi = [
     ],
     "outputs": [],
     "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "termsVersion",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
   },
   {
     "type": "function",

@@ -76,10 +76,21 @@ Everything else comes from the protocol's standard launch preset for that
 token: supply, curve, graduation threshold and liquidity share. Read it with
 `getLaunchPreset(paymentToken)`, which returns `null` for a token with no preset.
 
+The protocol can change the preset and its fees for new launches. To make sure
+a creator gets the terms you showed them, read the version first, then the
+terms, and pass it on. The launch reverts with "Terms changed" if they moved:
+
+```typescript
+const expectedTerms = await sdk.getTermsVersion();
+const preset = await sdk.getLaunchPreset(WETH_ADDRESSES[84532]);
+// ...show the preset, then:
+await sdk.launch("My Token", "MTK", "ipfs://<metadata-json>", WETH_ADDRESSES[84532], { expectedTerms });
+```
+
 ## Create an auction with custom parameters
 
 The builder validates required fields and basic invariants (positive
-`basePrice` / `maxSupply` / `maxRaise`, a liquidity share between 20% and 100%)
+`basePrice` / `maxSupply` / `maxRaise`, a liquidity share between 80% and 100%)
 before producing a config.
 
 ```typescript
@@ -92,7 +103,7 @@ const config = sdk
     parseCurvePrice("0.000001", 6) // slope: +0.000001 USDC per token sold
   )
   .withMaxRaise(parseUnits("50000", 6)) // graduation threshold
-  .withLiquidity(5_000) // 50% of the raise seeds the Uniswap pool (the default)
+  .withLiquidity(8_000) // 80% of the raise seeds the Uniswap pool (the default)
   .withMetadata("ipfs://<metadata-json>")
   .build();
 
@@ -236,6 +247,21 @@ final price (before the pool's 1% fee), and reverts if that isn't enough:
 await sdk.sellAndPlaceHeldTokens(0n, maxTokens);
 ```
 
+Set `maxTokens` to what the sale needs plus a margin, not a whole balance: a
+bid placed just before can buy up to that many, at the final price or better.
+
+If someone left more in the way than one transaction can sell through,
+`stepHeldTokens` clears as much as fits and keeps it, so repeat it until it
+places the tokens:
+
+```typescript
+let step;
+do {
+  step = await sdk.stepHeldTokens(0n, maxTokens);
+  await sdk.publicClient.waitForTransactionReceipt({ hash: step.hash });
+} while (!step.places);
+```
+
 Either way, the reserve can't be traded against at a better price than the
 auction's. The
 position NFT stays in the auction contract forever, so the liquidity can never
@@ -243,7 +269,7 @@ be pulled. Tokens Uniswap doesn't use are burned. Migration never pays the
 creator: if Uniswap refuses the position, it reverts and can be retried.
 
 **Withdrawal** pays the creator everything not reserved for liquidity: with the
-default 50% share, half the raise. It works before or after migration.
+default 80% share, a fifth of the raise. It works before or after migration.
 
 **Trading fees** from the pool are credited to the creator, minus the
 protocol's share (`lpFeeShareBps`, at most 50%), fixed when the auction is
@@ -278,10 +304,11 @@ Early buyers pay less; later buyers pay more.
 | Member | Description |
 | --- | --- |
 | `new AuctionFlowSDK({ chainId, rpcUrl, walletClient?, auctionAddress?, placerAddress? })` | Construct against a supported chain. `auctionAddress` overrides the built-in deployment; without it, a chain with no canonical deployment throws. |
-| `launch(name, symbol, metadataURI?, paymentToken?)` | One-click launch with the protocol's standard preset for `paymentToken` (default WETH). Requires a wallet client. |
+| `launch(name, symbol, metadataURI?, paymentToken?, { expectedTerms? })` | One-click launch with the protocol's standard preset for `paymentToken` (default WETH). Reverts if the terms changed since `expectedTerms`. Requires a wallet client. |
 | `getLaunchPreset(paymentToken)` | The standard launch for `paymentToken`, or `null` if none is configured. |
+| `getTermsVersion()` | Which version of the presets and default fees is in force. Read it before the terms you show. |
 | `buildAuction()` | Returns an `AuctionBuilder` (fluent config builder). |
-| `createAuction(config)` | Launch with custom parameters. Requires a wallet client. |
+| `createAuction(config, { expectedTerms? })` | Launch with custom parameters. Reverts if the protocol's fees changed since `expectedTerms`. Requires a wallet client. |
 | `buyTokens(auctionId, amount, { maxCost?, slippageBps? })` | Send the `buyTokens` transaction with a maximum total cost; reverts if the price moved past it. Defaults to the quote plus 1%. Requires a wallet client. |
 | `buyTokensWithETH(auctionId, amount, { maxCost?, slippageBps? })` | `buyTokens` for a WETH-priced token, paid in plain ETH; the unused part of the value is refunded. Requires a wallet client. |
 | `sellTokensForETH(auctionId, amount, { minProceeds?, slippageBps? })` | `sellTokens` for a WETH-priced token, paid out in plain ETH. Requires a wallet client. |
@@ -298,6 +325,7 @@ Early buyers pay less; later buyers pay more.
 | `getHeldTokens(auctionId)` | Reserve tokens waiting for a pool that was opened above the final price; zero otherwise. |
 | `placeHeldTokens(auctionId)` | Add the held tokens to the pool and lock them. Reverts until the pool trades back to the final price. Anyone may call. |
 | `sellAndPlaceHeldTokens(auctionId, maxTokens)` | Sell up to `maxTokens` to bring the pool back to the final price, and place the held tokens in the same transaction. Needs an approval for `placerAddress`. |
+| `stepHeldTokens(auctionId, maxTokens)` | The same, or the longest sale towards it that fits in one transaction. Returns `{ hash, places }`; repeat until `places` is true. |
 | `withdrawProceeds(auctionId)` | Pay the creator their share of the raise (what isn't reserved for liquidity). Creator-only, once. |
 | `collectFees(auctionId)` | Collect the pool's trading fees: the protocol's share accrues to the protocol and the rest is credited to the creator. Anyone may call. |
 | `claim(token)` | Withdraw everything credited to the connected account in `token`: a creator's share of pool fees. |

@@ -10,7 +10,9 @@ import "../src/TokenAuction.sol";
 /// (CREATE2) and links TokenAuction to it.
 ///
 /// Env: FEE_RECIPIENT; optional DEFAULT_FEE_BPS (default 100),
-/// LP_FEE_SHARE_BPS (default 2000), NEW_OWNER.
+/// LP_FEE_SHARE_BPS (default 2000), NEW_OWNER (required on Base, and it must
+/// be a contract: leaving a single key as owner should not be possible by
+/// forgetting a variable).
 ///
 /// Signs with the wallet given on the command line: `--account <name>` for an
 /// encrypted Foundry keystore, or `--ledger`. PRIVATE_KEY still works on
@@ -24,6 +26,7 @@ contract Deploy is Script {
         uint256 feeBps = vm.envOr("DEFAULT_FEE_BPS", uint256(100));
         uint256 lpFeeShareBps = vm.envOr("LP_FEE_SHARE_BPS", uint256(2000));
         address newOwner = vm.envOr("NEW_OWNER", address(0));
+        require(block.chainid != 8453 || newOwner.code.length > 0, "Set NEW_OWNER to the Safe");
         INonfungiblePositionManager positionManager = INonfungiblePositionManager(_positionManager());
 
         address usdc = _usdc();

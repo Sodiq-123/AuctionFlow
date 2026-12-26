@@ -139,6 +139,7 @@ contract TokenAuctionInvariantTest is Test {
         auction = new TokenAuction(feeRecipient, 250, INonfungiblePositionManager(makeAddr("positionManager")), IWETH9(address(0)));
         auction.setPaymentTokenAllowed(address(usdc), true);
 
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
         auctionId = auction.createAuction(
             TokenAuction.AuctionParams({
@@ -150,8 +151,9 @@ contract TokenAuctionInvariantTest is Test {
                 basePrice: BASE_PRICE,
                 slope: SLOPE,
                 maxRaise: MAX_RAISE,
-                liquidityBps: 5_000
-            })
+                liquidityBps: 8_000
+            }),
+            terms
         );
 
         handler = new TradeHandler(auction, usdc, auctionId, address(this));

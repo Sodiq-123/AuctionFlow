@@ -32,6 +32,7 @@ contract TokenAuctionSellTest is Test {
     }
 
     function _create(uint256 maxRaise) internal returns (uint256 id) {
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
         id = auction.createAuction(
             TokenAuction.AuctionParams({
@@ -43,8 +44,9 @@ contract TokenAuctionSellTest is Test {
                 basePrice: BASE_PRICE,
                 slope: SLOPE,
                 maxRaise: maxRaise,
-                liquidityBps: 5_000
-            })
+                liquidityBps: 8_000
+            }),
+            terms
         );
     }
 

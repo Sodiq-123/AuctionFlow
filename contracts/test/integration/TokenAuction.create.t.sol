@@ -33,7 +33,7 @@ contract TokenAuctionCreateTest is Test {
             basePrice: 1e24, // 1 USDC per token (× 1e18)
             slope: 1e21,
             maxRaise: 50_000e6,
-            liquidityBps: 5_000
+            liquidityBps: 8_000
         });
     }
 
@@ -49,9 +49,10 @@ contract TokenAuctionCreateTest is Test {
     }
 
     function _expectCreateRevert(TokenAuction.AuctionParams memory p, string memory reason) internal {
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
         vm.expectRevert(bytes(reason));
-        auction.createAuction(p);
+        auction.createAuction(p, terms);
     }
 
     // --- createAuction --------------------------------------------------------
@@ -63,13 +64,15 @@ contract TokenAuctionCreateTest is Test {
         emit TokenAuction.AuctionCreated(
             0, creator, address(0), address(usdc), 1e24, 1e21, 50_000e6, 5_000, "ipfs://test-token"
         );
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
-        auction.createAuction(_params());
+        auction.createAuction(_params(), terms);
     }
 
     function test_createAuction_incrementsIdAndStoresConfig() public {
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
-        uint256 id = auction.createAuction(_params());
+        uint256 id = auction.createAuction(_params(), terms);
         assertEq(id, 0, "first auction id is 0");
         assertEq(auction.auctionCount(), 1, "count incremented");
 
@@ -90,8 +93,9 @@ contract TokenAuctionCreateTest is Test {
     }
 
     function test_createAuction_storesMetadataOnToken() public {
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
-        uint256 id = auction.createAuction(_params());
+        uint256 id = auction.createAuction(_params(), terms);
         (TokenAuction.AuctionConfig memory cfg,,,) = auction.auctions(id);
         assertEq(cfg.token.metadataURI(), "ipfs://test-token");
         assertEq(cfg.token.owner(), address(auction), "auction contract owns the token until migration");
@@ -100,16 +104,18 @@ contract TokenAuctionCreateTest is Test {
     // --- one-click launch -----------------------------------------------------
 
     function test_launch_revertsWithoutPreset() public {
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
         vm.expectRevert("No launch preset");
-        auction.launch("Meme", "MEME", "ipfs://meme", address(usdc));
+        auction.launch("Meme", "MEME", "ipfs://meme", address(usdc), terms);
     }
 
     function test_launch_usesPresetAndCreatorDetails() public {
         auction.setLaunchPreset(_preset());
 
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
-        uint256 id = auction.launch("Meme", "MEME", "ipfs://meme", address(usdc));
+        uint256 id = auction.launch("Meme", "MEME", "ipfs://meme", address(usdc), terms);
 
         (TokenAuction.AuctionConfig memory cfg, TokenAuction.AuctionState state,,) = auction.auctions(id);
         assertEq(cfg.creator, creator, "launcher is the creator");
@@ -143,15 +149,60 @@ contract TokenAuctionCreateTest is Test {
         auction.setLaunchPreset(preset);
     }
 
+    // --- terms the creator saw ----------------------------------------------
+
+    /// Changes `change`, then checks that launches signed before it revert.
+    function _assertStale(bytes memory change) internal {
+        TokenAuction.AuctionParams memory p = _params();
+        uint256 seen = auction.termsVersion();
+        (bool ok,) = address(auction).call(change);
+        assertTrue(ok);
+
+        vm.startPrank(creator);
+        vm.expectRevert("Terms changed");
+        auction.launch("Meme", "MEME", "", address(usdc), seen);
+        vm.expectRevert("Terms changed");
+        auction.createAuction(p, seen);
+        auction.launch("Meme", "MEME", "", address(usdc), seen + 1);
+        auction.createAuction(p, seen + 1);
+        vm.stopPrank();
+    }
+
+    /// The owner's changes reach new auctions at once. One landing between a
+    /// creator signing and their launch would otherwise apply to it, up to a
+    /// 10% fee and half the pool fees.
+    function test_launch_revertsIfTermsChangedAfterSigning() public {
+        TokenAuction.LaunchPreset memory preset = _preset();
+        auction.setLaunchPreset(preset);
+        _assertStale(abi.encodeCall(auction.setDefaultFeeBps, (1_000)));
+        _assertStale(abi.encodeCall(auction.setDefaultLpFeeShareBps, (5_000)));
+        preset.maxRaise /= 2;
+        _assertStale(abi.encodeCall(auction.setLaunchPreset, (preset)));
+    }
+
+    function test_launch_rejectsAVersionThatDoesNotExistYet() public {
+        auction.setLaunchPreset(_preset());
+        uint256 ahead = auction.termsVersion() + 1;
+        vm.expectRevert("Terms changed");
+        auction.launch("Meme", "MEME", "", address(usdc), ahead);
+    }
+
     // --- parameter validation ----------------------------------------------
 
     function test_createAuction_storesLiquidityShare() public {
         TokenAuction.AuctionParams memory p = _params();
-        p.liquidityBps = 3_000;
+        p.liquidityBps = 9_000;
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
-        uint256 id = auction.createAuction(p);
+        uint256 id = auction.createAuction(p, terms);
         (TokenAuction.AuctionConfig memory cfg,,,) = auction.auctions(id);
-        assertEq(cfg.liquidityBps, 3_000);
+        assertEq(cfg.liquidityBps, 9_000);
+    }
+
+    /// What doesn't go to the pool is what a creator can take by graduating
+    /// their own auction with a flash loan (threat model, accepted risks).
+    function test_createAuction_creatorTakesAtMostAFifth() public view {
+        assertEq(auction.MIN_LIQUIDITY_BPS(), 8_000);
     }
 
     function test_createAuction_rejectsLiquidityBelowFloor() public {
@@ -169,11 +220,12 @@ contract TokenAuctionCreateTest is Test {
     function test_createAuction_acceptsLiquidityBounds() public {
         TokenAuction.AuctionParams memory p = _params();
         p.liquidityBps = auction.MIN_LIQUIDITY_BPS();
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
-        auction.createAuction(p);
+        auction.createAuction(p, terms);
         p.liquidityBps = 10_000;
         vm.prank(creator);
-        auction.createAuction(p);
+        auction.createAuction(p, terms);
     }
 
     function test_createAuction_rejectsBasePriceBelowFloor() public {
@@ -213,8 +265,8 @@ contract TokenAuctionCreateTest is Test {
     /// Uniswap pool at migration.
     function test_createAuction_rejectsSupplyWithoutRoomForLiquidity() public {
         TokenAuction.AuctionParams memory p = _params();
-        // At these prices a sold-out sale moves ~9,050 tokens and the 50%
-        // liquidity reserve needs ~2,490 more: 10,000 fits the sale alone.
+        // At these prices a sold-out sale moves ~9,050 tokens and the 80%
+        // liquidity reserve needs ~3,980 more: 10,000 fits the sale alone.
         p.maxSupply = 10_000e18;
         _expectCreateRevert(p, "Supply too small for liquidity");
     }

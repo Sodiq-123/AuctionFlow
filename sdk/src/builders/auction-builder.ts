@@ -31,8 +31,8 @@ export class AuctionBuilder {
 
   /**
    * Share of the raise, in basis points, seeded into a Uniswap pool when the
-   * auction migrates (5000 = 50%). The rest goes to the creator. Defaults to
-   * 50%; must be between 20% and 100%.
+   * auction migrates (8000 = 80%). The rest goes to the creator. Defaults to
+   * 80%; must be between 80% and 100%.
    */
   withLiquidity(liquidityBps: number): this {
     if (!Number.isInteger(liquidityBps)) throw new Error("liquidityBps must be an integer");

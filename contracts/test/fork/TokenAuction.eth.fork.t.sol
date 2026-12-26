@@ -76,8 +76,9 @@ contract EthLaunchForkTest is Test {
     }
 
     function _launch() internal returns (uint256 id, AuctionToken token) {
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
-        id = auction.launch("Eth Coin", "ETHC", "ipfs://eth-coin", address(WETH));
+        id = auction.launch("Eth Coin", "ETHC", "ipfs://eth-coin", address(WETH), terms);
         (TokenAuction.AuctionConfig memory cfg,,,) = auction.auctions(id);
         token = cfg.token;
     }

@@ -20,14 +20,15 @@ const ROUTER_ITSELF = "0x0000000000000000000000000000000000000002";
 /**
  * The call that quotes swapping `amountIn` of `tokenIn` for `tokenOut`. QuoterV2
  * isn't a view function (it reverts internally to report), so simulate it and
- * read `result[0]`.
+ * read `result[0]`. With a price limit, it quotes selling only until the pool
+ * gets there.
  */
-export function quoteCall(tokenIn: Address, tokenOut: Address, amountIn: bigint) {
+export function quoteCall(tokenIn: Address, tokenOut: Address, amountIn: bigint, sqrtPriceLimitX96 = 0n) {
   return {
     address: uniswap.quoter,
     abi: quoterAbi,
     functionName: "quoteExactInputSingle",
-    args: [{ tokenIn, tokenOut, amountIn, fee: POOL_FEE, sqrtPriceLimitX96: 0n }],
+    args: [{ tokenIn, tokenOut, amountIn, fee: POOL_FEE, sqrtPriceLimitX96 }],
   } as const;
 }
 
@@ -69,6 +70,18 @@ export function swapCall(
     args: [calls],
     value: ethIn ? params.amountIn : 0n,
   } as const;
+}
+
+/**
+ * How many tokens to offer for a sale that stops at `finalPrice` (from
+ * `getSpotPrice`) and was quoted to pay `payment`: the most it can take, since
+ * none sells below that price less the 1% pool fee, plus 5% for the pool
+ * moving. Never less than one token, which covers rounding, nor more than
+ * `balance`. Not the whole balance: a bid placed just before could buy it all.
+ */
+export function tokensToOffer(payment: bigint, finalPrice: bigint, balance: bigint): bigint {
+  const most = (payment * 10n ** 36n * 105n) / (finalPrice * 99n) + 10n ** 18n;
+  return most < balance ? most : balance;
 }
 
 /** A Uniswap app link for trading `token`, for anyone who prefers it. */

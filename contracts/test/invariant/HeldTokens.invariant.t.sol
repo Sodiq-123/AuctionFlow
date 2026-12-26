@@ -171,6 +171,7 @@ abstract contract HeldTokensInvariantBase is Test {
             feeRecipient, 100, INonfungiblePositionManager(address(manager)), IWETH9(address(0))
         );
         auction.setPaymentTokenAllowed(address(usdc), true);
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
         auction.createAuction(
             TokenAuction.AuctionParams({
@@ -183,7 +184,8 @@ abstract contract HeldTokensInvariantBase is Test {
                 slope: 4e7,
                 maxRaise: 10e6,
                 liquidityBps: 8_000
-            })
+            }),
+            terms
         );
         (TokenAuction.AuctionConfig memory cfg,,,) = auction.auctions(0);
         token = cfg.token;

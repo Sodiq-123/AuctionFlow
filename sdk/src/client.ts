@@ -8,10 +8,11 @@ import {
   Hash,
   zeroAddress,
   ContractFunctionArgs,
+  erc20Abi,
   WriteContractParameters,
 } from "viem";
 import { AuctionBuilder } from "./builders/auction-builder";
-import { AuctionConfig, AuctionData, BuyQuote, LaunchPreset, MigrationInfo, SellQuote, SupportedChainId } from "./types";
+import { AuctionConfig, AuctionData, BuyQuote, HeldTokensStep, LaunchPreset, MigrationInfo, SellQuote, SupportedChainId } from "./types";
 import { AUCTION_ADDRESSES, PLACER_ADDRESSES, WETH_ADDRESSES } from "./constants/addresses";
 import { DEFAULT_LIQUIDITY_BPS } from "./constants/protocol";
 import { tokenAuctionAbi } from "./abis/token-auction";
@@ -25,6 +26,28 @@ import {
   spotPrice,
 } from "./utils/bonding-curve";
 import { CHAINS } from "./utils/chains";
+import { poolSqrtPrice, priceBetween } from "./utils/pool-price";
+
+/** Gas one step may use: Base's per-transaction cap (EIP-7825) less a margin for the pool changing. */
+const STEP_GAS = 15_000_000n;
+
+const slot0Abi = [
+  {
+    type: "function",
+    name: "slot0",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [
+      { name: "sqrtPriceX96", type: "uint160" },
+      { name: "tick", type: "int24" },
+      { name: "observationIndex", type: "uint16" },
+      { name: "observationCardinality", type: "uint16" },
+      { name: "observationCardinalityNext", type: "uint16" },
+      { name: "feeProtocol", type: "uint8" },
+      { name: "unlocked", type: "bool" },
+    ],
+  },
+] as const;
 
 /** Shape of the nested tuple returned by the on-chain `auctions(id)` getter. */
 export class AuctionFlowSDK {
@@ -82,8 +105,14 @@ export class AuctionFlowSDK {
     return new AuctionBuilder();
   }
 
-  async createAuction(config: AuctionConfig): Promise<Hash> {
+  /**
+   * Launch with custom parameters. Reverts with "Terms changed" if the
+   * protocol's fees changed since `expectedTerms`, the `getTermsVersion` from
+   * when they were shown to the creator (default: the current one).
+   */
+  async createAuction(config: AuctionConfig, options: { expectedTerms?: bigint } = {}): Promise<Hash> {
     if (!this.walletClient) throw new Error("Wallet client required");
+    const expectedTerms = options.expectedTerms ?? (await this.getTermsVersion());
 
     const hash = await this.walletClient.writeContract({
       chain: this.chain,
@@ -103,6 +132,7 @@ export class AuctionFlowSDK {
           maxRaise: config.maxRaise,
           liquidityBps: config.liquidityBps ?? BigInt(DEFAULT_LIQUIDITY_BPS),
         },
+        expectedTerms,
       ],
     });
 
@@ -113,21 +143,41 @@ export class AuctionFlowSDK {
    * One-click launch: a token with the protocol's standard curve, threshold
    * and liquidity share for `paymentToken`. Trading starts immediately.
    * Defaults to WETH, so the token trades in plain ETH (see `buyTokensWithETH`).
+   *
+   * Reverts with "Terms changed" if the preset or the protocol's fees changed
+   * since `expectedTerms`. Pass the `getTermsVersion` read before showing them
+   * to the creator; the default, the current one, only covers the time the
+   * transaction takes to land.
    */
   async launch(
     name: string,
     symbol: string,
     metadataURI = "",
-    paymentToken: Address = WETH_ADDRESSES[this.chainId]
+    paymentToken: Address = WETH_ADDRESSES[this.chainId],
+    options: { expectedTerms?: bigint } = {}
   ): Promise<Hash> {
     if (!this.walletClient) throw new Error("Wallet client required");
+    const expectedTerms = options.expectedTerms ?? (await this.getTermsVersion());
     return this.walletClient.writeContract({
       chain: this.chain,
       account: this.walletClient.account!,
       address: this.auctionAddress,
       abi: tokenAuctionAbi,
       functionName: "launch",
-      args: [name, symbol, metadataURI, paymentToken],
+      args: [name, symbol, metadataURI, paymentToken, expectedTerms],
+    });
+  }
+
+  /**
+   * Which version of the launch terms (presets and default fees) is in force.
+   * Read it before the terms themselves, not alongside: a change in between
+   * then makes the launch revert instead of going unnoticed.
+   */
+  async getTermsVersion(): Promise<bigint> {
+    return this.publicClient.readContract({
+      address: this.auctionAddress,
+      abi: tokenAuctionAbi,
+      functionName: "termsVersion",
     });
   }
 
@@ -332,6 +382,9 @@ export class AuctionFlowSDK {
    * if `maxTokens` isn't enough. No token sells below the final price, before
    * the pool's 1% fee, and the payment arrives in the auction's payment token
    * (WETH for an ETH-priced one).
+   *
+   * Set `maxTokens` to what the sale needs plus a margin, not a whole balance:
+   * a bid placed just before can buy up to that many.
    */
   async sellAndPlaceHeldTokens(auctionId: bigint, maxTokens: bigint): Promise<Hash> {
     if (!this.walletClient) throw new Error("Wallet client required");
@@ -345,6 +398,73 @@ export class AuctionFlowSDK {
       args: [auctionId, maxTokens],
     });
     return this.walletClient.writeContract({ ...request, chain: this.chain });
+  }
+
+  /**
+   * `sellAndPlaceHeldTokens`, or if someone parked more above the final price
+   * than one transaction can sell through, the longest sale towards it that
+   * fits. Each such step keeps what it cleared: once it confirms, call this
+   * again until `places` is true. Approve `placerAddress` first, as each step
+   * may sell up to `maxTokens`.
+   */
+  async stepHeldTokens(auctionId: bigint, maxTokens: bigint): Promise<HeldTokensStep> {
+    if (!this.walletClient) throw new Error("Wallet client required");
+    if (!this.placerAddress) throw new Error("No HeldTokensPlacer for this deployment. Pass `placerAddress`.");
+    const base = { account: this.walletClient.account!, address: this.placerAddress, abi: heldTokensPlacerAbi } as const;
+    const place = { ...base, functionName: "sellAndPlace", args: [auctionId, maxTokens] } as const;
+    const sellDown = (limit: bigint) => ({ ...base, functionName: "sellDown", args: [auctionId, maxTokens, limit] }) as const;
+    const fits = (limit: bigint) =>
+      this.publicClient.simulateContract({ ...sellDown(limit), gas: STEP_GAS }).then(
+        () => true,
+        () => false
+      );
+
+    // An exact estimate runs out if the pool changes at all before the step
+    // lands. Unused gas is refunded, and 110% of STEP_GAS is still under the cap.
+    const withMargin = (gas: bigint) => (gas * 11n) / 10n;
+
+    // Selling through an empty stretch needs no tokens, so without this a step
+    // could succeed unapproved, for gas and no progress.
+    const auction = await this.getAuction(auctionId);
+    const allowance = await this.publicClient.readContract({
+      address: auction.token,
+      abi: erc20Abi,
+      functionName: "allowance",
+      args: [this.walletClient.account!.address, this.placerAddress],
+    });
+    if (allowance < maxTokens) throw new Error("Approve `placerAddress` for `maxTokens` first.");
+
+    let failure: unknown;
+    try {
+      await this.publicClient.simulateContract({ ...place, gas: STEP_GAS });
+    } catch (error) {
+      failure = error;
+    }
+    if (!failure) {
+      const gas = withMargin(await this.publicClient.estimateContractGas({ ...place, gas: STEP_GAS }));
+      return { hash: await this.walletClient.writeContract({ ...place, gas, chain: this.chain }), places: true };
+    }
+
+    const [price, { pool }] = await Promise.all([
+      this.getSpotPrice(auctionId),
+      this.getMigration(auctionId),
+    ]);
+    if (!pool) throw failure;
+    const target = poolSqrtPrice(price, BigInt(auction.token) < BigInt(auction.paymentToken));
+    // If a sale all the way down fits, gas isn't what stopped the placement.
+    if (await fits(target)) throw failure;
+
+    const [current] = await this.publicClient.readContract({ address: pool, abi: slot0Abi, functionName: "slot0" });
+    let limit: bigint | null = null;
+    for (let step = 0.5, at = 0.5; step > 1 / 512; step /= 2) {
+      const candidate = priceBetween(current, target, at);
+      const ok = await fits(candidate);
+      if (ok) limit = candidate;
+      at += ok ? step / 2 : -step / 2;
+    }
+    if (limit === null) throw failure;
+    const gas = withMargin(await this.publicClient.estimateContractGas({ ...sellDown(limit), gas: STEP_GAS }));
+    return { hash: await this.walletClient.writeContract({ ...sellDown(limit), gas, chain: this.chain }), places: false };
   }
 
   /**

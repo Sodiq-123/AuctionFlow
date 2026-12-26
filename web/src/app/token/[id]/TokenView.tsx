@@ -138,6 +138,11 @@ export function TokenView({ id }: { id: string }) {
           <Check ok={creatorPct < CONCENTRATION_PERCENT}>
             The creator holds {formatPercent(creatorPct)} of the coins{creatorPct >= CONCENTRATION_PERCENT ? ". If they sell, the price drops." : "."}
           </Check>
+          {auction.liquidityBps < 10_000n && auction.state === AuctionState.ACTIVE && (
+            <Check ok={false}>
+              At graduation the creator is paid {bpsPercent(10_000n - auction.liquidityBps)} of the raise. They can also trigger it themselves, by buying what&apos;s left and then selling on Uniswap, which drops the price.
+            </Check>
+          )}
           {custom && (
             <Check ok={false}>
               This coin&apos;s rules differ from today&apos;s standard launch. {bpsPercent(auction.liquidityBps)} of the raise goes to the pool and{" "}

@@ -86,7 +86,7 @@ abstract contract MigrateForkBase is Test {
     uint256 constant BASE_PRICE = 1e22; // 0.01 USDC per token (payment units × 1e18)
     uint256 constant SLOPE = 1e18; // +0.000001 USDC per token sold (× 1e18)
     uint256 constant MAX_RAISE = 10_500_000; // 10.5 USDC: exactly 1,000 tokens
-    uint256 constant LIQUIDITY_BPS = 5_000;
+    uint256 constant LIQUIDITY_BPS = 8_000;
     uint256 constant LP_FEE_SHARE_BPS = 2_000;
 
     TokenAuction auction;
@@ -125,6 +125,7 @@ abstract contract MigrateForkBase is Test {
     // --- helpers -------------------------------------------------------------
 
     function _create() internal returns (uint256 id, AuctionToken token) {
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
         id = auction.createAuction(
             TokenAuction.AuctionParams({
@@ -137,7 +138,8 @@ abstract contract MigrateForkBase is Test {
                 slope: SLOPE,
                 maxRaise: MAX_RAISE,
                 liquidityBps: LIQUIDITY_BPS
-            })
+            }),
+            terms
         );
         (TokenAuction.AuctionConfig memory cfg,,,) = auction.auctions(id);
         token = cfg.token;
@@ -168,8 +170,9 @@ abstract contract MigrateForkBase is Test {
                 liquidityBps: 8_000
             })
         );
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
-        id = auction.launch("Cheap", "CHEAP", "ipfs://cheap", address(usdc));
+        id = auction.launch("Cheap", "CHEAP", "ipfs://cheap", address(usdc), terms);
         vm.startPrank(buyer);
         usdc.approve(address(auction), type(uint256).max);
         auction.buyTokens(id, 1_000_000_000e18, type(uint256).max); // fills to the threshold

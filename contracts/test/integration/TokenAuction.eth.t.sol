@@ -78,8 +78,9 @@ contract TokenAuctionEthTest is Test {
 
     function _launchEth() internal returns (uint256 id) {
         auction.setLaunchPreset(_preset(address(weth), BASE_PRICE, MAX_RAISE));
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
-        id = auction.launch("Eth Coin", "ETHC", "", address(weth));
+        id = auction.launch("Eth Coin", "ETHC", "", address(weth), terms);
     }
 
     function _token(uint256 id) internal view returns (AuctionToken) {
@@ -99,8 +100,9 @@ contract TokenAuctionEthTest is Test {
         auction.setLaunchPreset(_preset(address(usdc), 1e22, 10e6));
 
         vm.startPrank(creator);
-        uint256 ethId = auction.launch("Eth Coin", "ETHC", "", address(weth));
-        uint256 usdcId = auction.launch("Usd Coin", "USDC2", "", address(usdc));
+        uint256 terms = auction.termsVersion();
+        uint256 ethId = auction.launch("Eth Coin", "ETHC", "", address(weth), terms);
+        uint256 usdcId = auction.launch("Usd Coin", "USDC2", "", address(usdc), terms);
         vm.stopPrank();
 
         (TokenAuction.AuctionConfig memory e,,,) = auction.auctions(ethId);
@@ -115,17 +117,19 @@ contract TokenAuctionEthTest is Test {
 
     function test_launch_revertsForTokenWithoutPreset() public {
         auction.setLaunchPreset(_preset(address(usdc), 1e22, 10e6));
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
         vm.expectRevert("No launch preset");
-        auction.launch("Eth Coin", "ETHC", "", address(weth));
+        auction.launch("Eth Coin", "ETHC", "", address(weth), terms);
     }
 
     function test_launch_stopsWhenPaymentTokenDisallowed() public {
         auction.setLaunchPreset(_preset(address(weth), BASE_PRICE, MAX_RAISE));
         auction.setPaymentTokenAllowed(address(weth), false);
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
         vm.expectRevert("Payment token not allowed");
-        auction.launch("Eth Coin", "ETHC", "", address(weth));
+        auction.launch("Eth Coin", "ETHC", "", address(weth), terms);
     }
 
     // --- buying with ETH -----------------------------------------------------
@@ -170,8 +174,9 @@ contract TokenAuctionEthTest is Test {
 
     function test_buyWithETH_revertsForAuctionNotPricedInETH() public {
         auction.setLaunchPreset(_preset(address(usdc), 1e22, 10e6));
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
-        uint256 id = auction.launch("Usd Coin", "USDC2", "", address(usdc));
+        uint256 id = auction.launch("Usd Coin", "USDC2", "", address(usdc), terms);
 
         vm.prank(buyer);
         vm.expectRevert("Not priced in ETH");
@@ -184,8 +189,9 @@ contract TokenAuctionEthTest is Test {
         );
         noEth.setPaymentTokenAllowed(address(weth), true);
         noEth.setLaunchPreset(_preset(address(weth), BASE_PRICE, MAX_RAISE));
+        uint256 terms = noEth.termsVersion();
         vm.prank(creator);
-        uint256 id = noEth.launch("Eth Coin", "ETHC", "", address(weth));
+        uint256 id = noEth.launch("Eth Coin", "ETHC", "", address(weth), terms);
 
         vm.prank(buyer);
         vm.expectRevert("Not priced in ETH");
@@ -273,8 +279,9 @@ contract TokenAuctionEthTest is Test {
 
     function test_sellForETH_revertsForAuctionNotPricedInETH() public {
         auction.setLaunchPreset(_preset(address(usdc), 1e22, 10e6));
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
-        uint256 id = auction.launch("Usd Coin", "USDC2", "", address(usdc));
+        uint256 id = auction.launch("Usd Coin", "USDC2", "", address(usdc), terms);
         usdc.transfer(buyer, 1_000e6);
         vm.startPrank(buyer);
         usdc.approve(address(auction), type(uint256).max);

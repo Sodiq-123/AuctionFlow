@@ -68,16 +68,18 @@ function Create() {
   const [signIn, setSignIn] = useState(false);
 
   // The standard launch for each currency, read from the contract.
-  const { data: terms } = useQuery({
+  const { data: terms, refetch: refetchTerms } = useQuery({
     queryKey: ["launch-terms"],
     queryFn: async () => {
+      // First, so terms that change while they load make the launch revert.
+      const version = await readSdk.getTermsVersion();
       const [eth, usdc, paused, lpFeeShareBps] = await Promise.all([
         readSdk.getLaunchPreset(wethAddress),
         readSdk.getLaunchPreset(usdcAddress),
         readSdk.isPaused(),
         readSdk.publicClient.readContract({ address: auctionAddress, abi: tokenAuctionAbi, functionName: "defaultLpFeeShareBps" }),
       ]);
-      return { eth, usdc, paused, lpFeeShareBps };
+      return { version, eth, usdc, paused, lpFeeShareBps };
     },
   });
   const { data: uploads } = useQuery({
@@ -135,8 +137,12 @@ function Create() {
       setUploading(false);
     }
 
-    const receipt = await run([{ label: "Create on Base", send: () => writeSdk(walletClient).launch(name.trim(), symbol, uri, currency) }]);
-    if (!receipt) return;
+    const receipt = await run([{ label: "Create on Base", send: () => writeSdk(walletClient).launch(name.trim(), symbol, uri, currency, { expectedTerms: terms!.version }) }]);
+    if (!receipt) {
+      // If the terms changed, show the new ones before another try.
+      refetchTerms();
+      return;
+    }
     const [log] = parseEventLogs({ abi: tokenAuctionAbi, eventName: "AuctionCreated", logs: receipt.logs });
     if (log) setCreated({ id: log.args.auctionId.toString(), name: name.trim(), symbol });
   }

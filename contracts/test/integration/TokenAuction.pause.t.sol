@@ -35,7 +35,7 @@ contract TokenAuctionPauseTest is Test {
                 basePrice: 1e22,
                 slope: 1e18,
                 maxRaise: MAX_RAISE,
-                liquidityBps: 5_000
+                liquidityBps: 8_000
             })
         );
         usdc.transfer(buyer, 1_000e6);
@@ -44,8 +44,9 @@ contract TokenAuctionPauseTest is Test {
     }
 
     function _launch() internal returns (uint256 id) {
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
-        id = auction.launch("TestToken", "TT", "", address(usdc));
+        id = auction.launch("TestToken", "TT", "", address(usdc), terms);
     }
 
     function _buy(uint256 id, uint256 amount) internal {
@@ -63,7 +64,7 @@ contract TokenAuctionPauseTest is Test {
             basePrice: 1e22,
             slope: 1e18,
             maxRaise: MAX_RAISE,
-            liquidityBps: 5_000
+            liquidityBps: 8_000
         });
     }
 
@@ -71,17 +72,19 @@ contract TokenAuctionPauseTest is Test {
 
     function test_pause_blocksLaunch() public {
         auction.pause();
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
         vm.expectRevert(Pausable.EnforcedPause.selector);
-        auction.launch("TestToken", "TT", "", address(usdc));
+        auction.launch("TestToken", "TT", "", address(usdc), terms);
     }
 
     function test_pause_blocksCreateAuction() public {
         auction.pause();
         TokenAuction.AuctionParams memory p = _params();
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
         vm.expectRevert(Pausable.EnforcedPause.selector);
-        auction.createAuction(p);
+        auction.createAuction(p, terms);
     }
 
     function test_pause_blocksBuys() public {

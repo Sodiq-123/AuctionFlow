@@ -20,7 +20,7 @@ export interface AuctionConfig {
   metadataURI?: string;
   /**
    * Share of the raise seeded into Uniswap at migration, in basis points
-   * (2000..10000). Defaults to 5000 (50%).
+   * (8000..10000). Defaults to 8000 (80%).
    */
   liquidityBps?: bigint;
 }
@@ -60,6 +60,13 @@ export interface LaunchPreset {
   /** Graduation threshold, in payment-token units. */
   maxRaise: bigint;
   liquidityBps: bigint;
+}
+
+/** What `stepHeldTokens` sent. */
+export interface HeldTokensStep {
+  hash: Hash;
+  /** True if it places the held tokens; false if it only clears the way for another step. */
+  places: boolean;
 }
 
 export interface MigrationInfo {

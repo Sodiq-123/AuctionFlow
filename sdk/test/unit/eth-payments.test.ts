@@ -89,15 +89,16 @@ describe("ETH payments", () => {
   });
 
   it("launch defaults to WETH and passes another payment token through", async () => {
+    stubCall(encodeFunctionResult({ abi: tokenAuctionAbi, functionName: "termsVersion", result: 7n }));
     const { sdk, writeContract } = sdkWithWallet();
     await sdk.launch("Eth Coin", "ETHC", "ipfs://x");
-    await sdk.launch("Usd Coin", "USDC2", "", "0x036CbD53842c5426634e7929541eC2318f3dCF7e");
+    await sdk.launch("Usd Coin", "USDC2", "", "0x036CbD53842c5426634e7929541eC2318f3dCF7e", { expectedTerms: 5n });
 
     expect((writeContract.mock.calls[0][0] as Record<string, unknown>).args).toEqual([
-      "Eth Coin", "ETHC", "ipfs://x", WETH,
+      "Eth Coin", "ETHC", "ipfs://x", WETH, 7n, // the version in force
     ]);
     expect((writeContract.mock.calls[1][0] as Record<string, unknown>).args).toEqual([
-      "Usd Coin", "USDC2", "", "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      "Usd Coin", "USDC2", "", "0x036CbD53842c5426634e7929541eC2318f3dCF7e", 5n, // the version shown
     ]);
   });
 

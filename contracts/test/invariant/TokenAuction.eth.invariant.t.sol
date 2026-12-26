@@ -171,8 +171,9 @@ contract TokenAuctionEthInvariantTest is Test {
                 liquidityBps: 8_000
             })
         );
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
-        auctionId = auction.launch("Eth Coin", "ETHC", "", address(weth));
+        auctionId = auction.launch("Eth Coin", "ETHC", "", address(weth), terms);
 
         handler = new EthTradeHandler(auction, weth, auctionId, address(this));
         bytes4[] memory selectors = new bytes4[](6);

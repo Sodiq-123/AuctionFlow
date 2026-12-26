@@ -50,20 +50,27 @@ contract TokenAuctionAdminTest is Test {
     }
 
     function _createAuction(address paymentToken, uint256 maxRaise) internal returns (uint256 id) {
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
-        id = auction.createAuction(
-            TokenAuction.AuctionParams({
-                name: "TestToken",
-                symbol: "TT",
-                metadataURI: "",
-                maxSupply: 1_000_000_000e18,
-                paymentToken: paymentToken,
-                basePrice: BASE_PRICE,
-                slope: SLOPE,
-                maxRaise: maxRaise,
-                liquidityBps: 5_000
-            })
-        );
+        id = auction.createAuction(_params(paymentToken, maxRaise), terms);
+    }
+
+    function _params(address paymentToken, uint256 maxRaise)
+        internal
+        pure
+        returns (TokenAuction.AuctionParams memory)
+    {
+        return TokenAuction.AuctionParams({
+            name: "TestToken",
+            symbol: "TT",
+            metadataURI: "",
+            maxSupply: 1_000_000_000e18,
+            paymentToken: paymentToken,
+            basePrice: BASE_PRICE,
+            slope: SLOPE,
+            maxRaise: maxRaise,
+            liquidityBps: 8_000
+        });
     }
 
     function _buy(uint256 id, uint256 amount) internal {
@@ -165,10 +172,10 @@ contract TokenAuctionAdminTest is Test {
         vm.prank(creator);
         auction.withdrawProceeds(id);
         // The liquidity share stays owed until migration moves it into the pool.
-        assertEq(auction.custodied(address(usdc)), (cost * 5_000) / 10_000 + fee);
+        assertEq(auction.custodied(address(usdc)), (cost * 8_000) / 10_000 + fee);
 
         auction.claimProtocolFees(usdc);
-        assertEq(auction.custodied(address(usdc)), (cost * 5_000) / 10_000);
+        assertEq(auction.custodied(address(usdc)), (cost * 8_000) / 10_000);
     }
 
     function test_sweep_recoversDirectTransfer() public {
@@ -196,7 +203,7 @@ contract TokenAuctionAdminTest is Test {
         // The creator can still withdraw in full afterwards.
         vm.prank(creator);
         auction.withdrawProceeds(id);
-        assertEq(usdc.balanceOf(creator), cost - (cost * 5_000) / 10_000, "creator's share, liquidity still reserved");
+        assertEq(usdc.balanceOf(creator), cost - (cost * 8_000) / 10_000, "creator's share, liquidity still reserved");
     }
 
     function test_sweep_revertsWithNoExcess() public {
@@ -238,6 +245,7 @@ contract TokenAuctionAdminTest is Test {
 
     function test_createAuction_rejectsUnapprovedPaymentToken() public {
         MockUSDC other = new MockUSDC();
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
         vm.expectRevert("Payment token not allowed");
         auction.createAuction(
@@ -250,8 +258,9 @@ contract TokenAuctionAdminTest is Test {
                 basePrice: BASE_PRICE,
                 slope: SLOPE,
                 maxRaise: MAX_RAISE,
-                liquidityBps: 5_000
-            })
+                liquidityBps: 8_000
+            }),
+            terms
         );
     }
 
@@ -265,7 +274,7 @@ contract TokenAuctionAdminTest is Test {
                 basePrice: BASE_PRICE,
                 slope: SLOPE,
                 maxRaise: MAX_RAISE,
-                liquidityBps: 5_000
+                liquidityBps: 8_000
             })
         );
     }
@@ -282,8 +291,9 @@ contract TokenAuctionAdminTest is Test {
         _buy(id, 1_000e18);
         assertEq(auction.userPurchases(id, buyer), 1_000e18, "existing auction still trades");
 
+        uint256 terms = auction.termsVersion();
         vm.expectRevert("Payment token not allowed");
-        _createAuction(address(usdc), MAX_RAISE);
+        auction.createAuction(_params(address(usdc), MAX_RAISE), terms);
     }
 
     function test_setPaymentTokenAllowed_onlyOwner() public {
@@ -311,6 +321,17 @@ contract TokenAuctionAdminTest is Test {
         auction.acceptOwnership();
         assertEq(auction.owner(), treasury);
         assertEq(auction.pendingOwner(), address(0));
+    }
+
+    /// Without an owner nothing could be paused, swept or redirected again.
+    function test_renounceOwnership_isRefused() public {
+        vm.expectRevert("Owner required");
+        auction.renounceOwnership();
+        vm.prank(stranger);
+        vm.expectRevert("Owner required");
+        auction.renounceOwnership();
+        assertEq(auction.owner(), address(this));
+        auction.pause(); // the owner's powers are intact
     }
 
     function test_acceptOwnership_onlyPendingOwner() public {

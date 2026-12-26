@@ -34,17 +34,17 @@ describe("AuctionBuilder", () => {
     ).toThrow(/Missing required field/);
   });
 
-  it("defaults the liquidity share to 50%", () => {
-    expect(validBuilder().build().liquidityBps).toBe(5_000n);
+  it("defaults the liquidity share to 80%", () => {
+    expect(validBuilder().build().liquidityBps).toBe(8_000n);
   });
 
-  it("accepts a liquidity share between 20% and 100%", () => {
-    expect(validBuilder().withLiquidity(2_000).build().liquidityBps).toBe(2_000n);
+  it("accepts a liquidity share between 80% and 100%", () => {
+    expect(validBuilder().withLiquidity(8_000).build().liquidityBps).toBe(8_000n);
     expect(validBuilder().withLiquidity(10_000).build().liquidityBps).toBe(10_000n);
   });
 
-  it("rejects a liquidity share outside 20%..100%", () => {
-    expect(() => validBuilder().withLiquidity(1_999).build()).toThrow(/liquidityBps/);
+  it("rejects a liquidity share outside 80%..100%", () => {
+    expect(() => validBuilder().withLiquidity(7_999).build()).toThrow(/liquidityBps/);
     expect(() => validBuilder().withLiquidity(10_001).build()).toThrow(/liquidityBps/);
     expect(() => validBuilder().withLiquidity(12.5)).toThrow(/integer/);
   });

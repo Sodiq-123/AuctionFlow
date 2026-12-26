@@ -76,9 +76,12 @@ contract TokenAuction is ReentrancyGuard, Ownable2Step, Pausable, IUniswapV3Swap
     uint256 public constant MAX_FEE_BPS = 1000; // 10%
 
     /// @notice Smallest share of the raise a creator may commit to the
-    ///         Uniswap pool, so no launch ships with a token too thinly
-    ///         traded to be usable.
-    uint256 public constant MIN_LIQUIDITY_BPS = 2000; // 20%
+    ///         Uniswap pool. What isn't committed is paid to the creator, who
+    ///         can graduate their own auction with a flash loan as soon as
+    ///         buyers have paid in enough of the goal, take that payout and
+    ///         sell. The larger it is, the less demand that takes and the less
+    ///         the pool leaves for everyone else.
+    uint256 public constant MIN_LIQUIDITY_BPS = 8000; // 80%
 
     /// @dev Parameter bounds that keep every curve computation inside
     ///      uint256: supply up to 10^18 whole tokens, prices up to 10^27
@@ -163,6 +166,13 @@ contract TokenAuction is ReentrancyGuard, Ownable2Step, Pausable, IUniswapV3Swap
     /// @notice Parameters for one-click launches, per payment token. A token's
     ///         preset is unset (zero payment token) until the owner configures it.
     mapping(address => LaunchPreset) public launchPresets;
+
+    /// @notice Counts changes to what new auctions are created with: the two
+    ///         default fees and the launch presets. A launch names the version
+    ///         its creator saw, so a change landing first makes it revert
+    ///         rather than apply to it. Read it before the terms themselves:
+    ///         then a change in between is caught as well.
+    uint256 public termsVersion;
 
     /// @notice Wrapped ether. Auctions priced in it can also be bought and
     ///         sold with plain ETH, which is wrapped and unwrapped here. Zero
@@ -250,18 +260,26 @@ contract TokenAuction is ReentrancyGuard, Ownable2Step, Pausable, IUniswapV3Swap
     /// @notice Launch a token with custom curve parameters. Trading starts
     ///         immediately; the token graduates to Uniswap once `maxRaise` is
     ///         raised.
-    function createAuction(AuctionParams calldata p) external whenNotPaused returns (uint256 auctionId) {
-        return _createAuction(p);
+    /// @param expectedTerms The `termsVersion` the creator saw the fees at.
+    function createAuction(AuctionParams calldata p, uint256 expectedTerms)
+        external
+        whenNotPaused
+        returns (uint256 auctionId)
+    {
+        return _createAuction(p, expectedTerms);
     }
 
     /// @notice One-click launch: name, symbol, metadata and the payment token
     ///         from the creator, everything else from the protocol's standard
     ///         preset for that token.
+    /// @param expectedTerms The `termsVersion` the creator saw the preset and
+    ///        fees at.
     function launch(
         string calldata name,
         string calldata symbol,
         string calldata metadataURI,
-        address paymentToken
+        address paymentToken,
+        uint256 expectedTerms
     ) external whenNotPaused returns (uint256 auctionId) {
         LaunchPreset memory s = launchPresets[paymentToken];
         require(s.paymentToken != address(0), "No launch preset");
@@ -276,11 +294,13 @@ contract TokenAuction is ReentrancyGuard, Ownable2Step, Pausable, IUniswapV3Swap
                 slope: s.slope,
                 maxRaise: s.maxRaise,
                 liquidityBps: s.liquidityBps
-            })
+            }),
+            expectedTerms
         );
     }
 
-    function _createAuction(AuctionParams memory p) internal returns (uint256 auctionId) {
+    function _createAuction(AuctionParams memory p, uint256 expectedTerms) internal returns (uint256 auctionId) {
+        require(expectedTerms == termsVersion, "Terms changed");
         require(paymentTokenAllowed[p.paymentToken], "Payment token not allowed");
         _validateCurve(p.maxSupply, p.basePrice, p.slope, p.maxRaise, p.liquidityBps);
 
@@ -440,8 +460,8 @@ contract TokenAuction is ReentrancyGuard, Ownable2Step, Pausable, IUniswapV3Swap
             amount = BondingCurve.maxBuyable(
                 auction.totalSold, remaining, auction.config.basePrice, auction.config.slope, requested
             );
-            // What's left can't buy even one token wei (the smallest purchase
-            // costs two payment units). Graduate rather than let a buyer who
+            // What's left can't buy even one token wei (on a rising curve the
+            // smallest purchase costs two payment units). Graduate rather than let a buyer who
             // stopped the raise just short of the threshold stall it forever.
             if (amount == 0) return (0, 0, true);
             cost = BondingCurve.calculateBuyCost(
@@ -520,8 +540,8 @@ contract TokenAuction is ReentrancyGuard, Ownable2Step, Pausable, IUniswapV3Swap
     /// @notice Transfer an auction's raised payment tokens to its creator.
     /// @dev Callable once, by the creator, once the auction has completed,
     ///      before or after migration. Pays the part of the raise not reserved
-    ///      for liquidity. Protocol fees are routed to the fee recipient at buy
-    ///      time, so the contract custodies exactly `totalRaised` per auction.
+    ///      for liquidity. Protocol fees are charged on top of the raise and
+    ///      accrue to `protocolFees`, so none of them are in `totalRaised`.
     function withdrawProceeds(uint256 auctionId) external nonReentrant {
         AuctionData storage auction = auctions[auctionId];
         require(msg.sender == auction.config.creator, "Not creator");
@@ -790,6 +810,7 @@ contract TokenAuction is ReentrancyGuard, Ownable2Step, Pausable, IUniswapV3Swap
         require(feeBps <= MAX_FEE_BPS, "Fee too high");
         emit DefaultFeeBpsUpdated(defaultFeeBps, feeBps);
         defaultFeeBps = feeBps;
+        termsVersion++;
     }
 
     /// @notice Change the protocol's share of trading fees for auctions created
@@ -799,6 +820,7 @@ contract TokenAuction is ReentrancyGuard, Ownable2Step, Pausable, IUniswapV3Swap
         require(shareBps <= MAX_LP_FEE_SHARE_BPS, "Share too high");
         emit DefaultLpFeeShareBpsUpdated(defaultLpFeeShareBps, shareBps);
         defaultLpFeeShareBps = shareBps;
+        termsVersion++;
     }
 
     /// @notice Set the parameters `launch` uses for `preset.paymentToken`.
@@ -809,6 +831,7 @@ contract TokenAuction is ReentrancyGuard, Ownable2Step, Pausable, IUniswapV3Swap
         require(paymentTokenAllowed[preset.paymentToken], "Payment token not allowed");
         _validateCurve(preset.maxSupply, preset.basePrice, preset.slope, preset.maxRaise, preset.liquidityBps);
         launchPresets[preset.paymentToken] = preset;
+        termsVersion++;
         emit LaunchPresetUpdated(
             preset.paymentToken, preset.maxSupply, preset.basePrice, preset.slope, preset.maxRaise, preset.liquidityBps
         );
@@ -846,6 +869,13 @@ contract TokenAuction is ReentrancyGuard, Ownable2Step, Pausable, IUniswapV3Swap
 
     function unpause() external onlyOwner {
         _unpause();
+    }
+
+    /// @notice Always reverts. Without an owner no one could pause, sweep or
+    ///         redirect fees again, and one mistaken call would do it.
+    ///         Ownership can still be handed over with `transferOwnership`.
+    function renounceOwnership() public pure override {
+        revert("Owner required");
     }
 
     // View functions

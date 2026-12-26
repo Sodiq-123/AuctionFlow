@@ -33,6 +33,7 @@ contract TokenAuctionMigrateTest is Test {
     }
 
     function _createAuction() internal returns (uint256 id) {
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
         id = auction.createAuction(
             TokenAuction.AuctionParams({
@@ -44,8 +45,9 @@ contract TokenAuctionMigrateTest is Test {
                 basePrice: 1e22, // 0.01 USDC per token (× 1e18)
                 slope: 1e18,
                 maxRaise: MAX_RAISE,
-                liquidityBps: 5_000
-            })
+                liquidityBps: 8_000
+            }),
+            terms
         );
     }
 
@@ -75,7 +77,7 @@ contract TokenAuctionMigrateTest is Test {
         _graduate(id);
         AuctionToken token = _token(id);
         uint256 sold = token.totalSupply();
-        uint256 liquidityShare = (MAX_RAISE * 5_000) / 10_000;
+        uint256 liquidityShare = (MAX_RAISE * 8_000) / 10_000;
         uint256 fees = auction.protocolFees(address(usdc));
 
         vm.prank(stranger); // permissionless

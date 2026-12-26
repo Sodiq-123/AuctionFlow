@@ -6,7 +6,7 @@ type Terms = Pick<AuctionRow, "maxSupply" | "basePrice" | "slope" | "maxRaise" |
 /**
  * Do a coin's rules differ from the standard launch for its currency? Anyone
  * can call `createAuction` with their own curve and a creator share of up to
- * 80%, and the coin is listed beside standard ones. `preset` is undefined
+ * 20%, and the coin is listed beside standard ones. `preset` is undefined
  * while loading and null if the currency has no standard launch.
  */
 export function hasCustomTerms(row: Terms, preset: LaunchPreset | null | undefined): boolean {

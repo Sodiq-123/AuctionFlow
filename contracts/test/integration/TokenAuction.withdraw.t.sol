@@ -33,6 +33,7 @@ contract TokenAuctionWithdrawTest is Test {
     }
 
     function _createAuction(string memory symbol) internal returns (uint256 id) {
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
         id = auction.createAuction(
             TokenAuction.AuctionParams({
@@ -44,8 +45,9 @@ contract TokenAuctionWithdrawTest is Test {
                 basePrice: BASE_PRICE,
                 slope: SLOPE,
                 maxRaise: MAX_RAISE,
-                liquidityBps: 5_000
-            })
+                liquidityBps: 8_000
+            }),
+            terms
         );
     }
 
@@ -75,9 +77,9 @@ contract TokenAuctionWithdrawTest is Test {
     }
 
     /// The creator's share of a raise: what isn't reserved for the Uniswap
-    /// pool (these tests use a 50% liquidity share).
+    /// pool (these tests use an 80% liquidity share).
     function _creatorShare(uint256 raised) internal pure returns (uint256) {
-        return raised - (raised * 5_000) / 10_000;
+        return raised - (raised * 8_000) / 10_000;
     }
 
     // --- happy path ----------------------------------------------------------

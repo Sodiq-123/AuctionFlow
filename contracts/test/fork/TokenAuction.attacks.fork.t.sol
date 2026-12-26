@@ -398,6 +398,163 @@ abstract contract MigrateAttacksForkBase is MigrateForkBase {
         placer.uniswapV3SwapCallback(1e18, 0, data);
     }
 
+    /// Open the pool at the end of Uniswap's range and leave a liquidity of 1
+    /// in every other range above the target: dust that makes a sale touch
+    /// `2 * ranges` ticks on its way down.
+    function _dustLadder(uint256 id, uint256 ranges) internal returns (AuctionToken token, address pool) {
+        token = _token(id);
+        bool t0 = _tokenIsToken0(token);
+        (address a, address b) = _sorted(token);
+        pool = NPM.createAndInitializePoolIfNecessary(
+            a, b, FEE, t0 ? 1461446703485210103287273052203988822378723970342 - 1 : 4295128739
+        );
+        int24 target = _tickAt(token, _sqrtPriceX96(_spot(id), t0));
+        RawMinter minter = new RawMinter();
+        usdc.mint(address(minter), 1e6);
+        for (uint256 i; i < ranges; i++) {
+            int24 lo = t0 ? _ceilTick(target) + 200 + int24(int256(i)) * 400 : _floorTick(target) - 400 - int24(int256(i)) * 400;
+            minter.mint(pool, lo, lo + 200, 1);
+        }
+        assertLt(1e6 - usdc.balanceOf(address(minter)), 1e4, "costs the attacker under a cent, plus gas");
+    }
+
+    function _asBuyerWithinGasCap(address to, bytes memory data) internal returns (bool ok) {
+        vm.prank(buyer);
+        (ok,) = to.call{gas: TX_GAS}(data);
+    }
+
+    /// Found in the independent review: for about 0.0002 ETH of gas, a ladder
+    /// of dust takes more gas to sell through than one transaction has, and
+    /// `sellAndPlace` alone can never get past it. `sellDown` clears it in
+    /// steps that each keep what they cleared.
+    function test_attack_dustLadderIsClearedInSteps() public {
+        uint256 id = _launchCheap();
+        (AuctionToken token, address pool) = _dustLadder(id, 1_000);
+        assertTrue(_migrateWithinGasCap(id), "migrates");
+        HeldTokensPlacer placer = _placer(type(uint256).max);
+        bytes memory place = abi.encodeCall(placer.sellAndPlace, (id, 1_000e18));
+        assertFalse(_asBuyerWithinGasCap(address(placer), place), "too much for one transaction");
+
+        bool t0 = _tokenIsToken0(token);
+        uint256 before = token.balanceOf(buyer);
+        uint256 steps;
+        // Each step moves the price by about 1.0001^60,000, or 150 parked ranges.
+        for (uint256 factor = 1e18; !_asBuyerWithinGasCap(address(placer), place); factor /= 400) {
+            uint160 limit = _sqrtPriceX96(_spot(id) * (factor == 0 ? 1 : factor), t0);
+            bytes memory step = abi.encodeCall(placer.sellDown, (id, 1_000e18, limit));
+            assertTrue(_asBuyerWithinGasCap(address(placer), step), "each step fits");
+            assertLt(++steps, 10);
+        }
+        assertGt(steps, 1, "it took steps");
+        assertLt(before - token.balanceOf(buyer), 1e18, "for dust");
+        _assertHonestDepth(id, pool, token, _spot(id));
+    }
+
+    /// Whatever limit it is given, a step takes only the caller's tokens, only
+    /// up to the maximum, and never sells below the auction price.
+    function testFuzz_placer_sellDownStopsAtTheAuctionPrice(uint160 limit, uint256 maxTokens, uint256 parked) public {
+        uint256 id = _launchCheap();
+        AuctionToken token = _token(id);
+        uint256 price = _spot(id);
+        _park(token, price, 100_000, bound(parked, 1e3, 5e6)); // 10x above
+        auction.migrate(id);
+        uint256 held = auction.heldTokens(id);
+        _assertStepIsFair(id, price, bound(maxTokens, 0, token.balanceOf(buyer)), limit);
+        assertGe(_poolPrice(auction.poolOf(id), token) * 1_000_001, price * 1_000_000, "stops at the auction price");
+        assertEq(auction.heldTokens(id), held, "places nothing");
+    }
+
+    function _assertStepIsFair(uint256 id, uint256 price, uint256 maxTokens, uint160 limit) internal {
+        AuctionToken token = _token(id);
+        HeldTokensPlacer placer = _placer(type(uint256).max);
+        uint256 tokensBefore = token.balanceOf(buyer);
+        uint256 usdcBefore = usdc.balanceOf(buyer);
+        vm.prank(buyer);
+        (uint256 sold, uint256 received) = placer.sellDown(id, maxTokens, limit);
+        assertLe(sold, maxTokens, "no more than allowed");
+        assertEq(tokensBefore - token.balanceOf(buyer), sold);
+        assertEq(usdc.balanceOf(buyer) - usdcBefore, received);
+        assertGe((received + 2) * 1e36, (sold * price * 989) / 1000, "auction price or better, less the 1% fee");
+        assertEq(token.balanceOf(address(placer)) + usdc.balanceOf(address(placer)), 0, "keeps nothing");
+    }
+
+    function test_placer_sellDownNeedsHeldTokens() public {
+        uint256 id = _launchCheap();
+        auction.migrate(id);
+        HeldTokensPlacer placer = _placer(type(uint256).max);
+        vm.prank(buyer);
+        vm.expectRevert("Nothing held");
+        placer.sellDown(id, 1e18, 0);
+    }
+
+    /// Anyone can put a bid above the auction price just before a placement.
+    /// It pays that price or better, but would buy a caller's whole balance:
+    /// `maxTokens` is what bounds it.
+    function test_placer_maxTokensBoundsWhatALateBidTakes() public {
+        uint256 id = _launchCheap();
+        AuctionToken token = _token(id);
+        _park(token, _spot(id), 500, 1_000_000e6);
+        auction.migrate(id);
+        HeldTokensPlacer placer = _placer(type(uint256).max);
+        uint256 before = token.balanceOf(buyer);
+        vm.prank(buyer);
+        (uint256 sold,) = placer.sellDown(id, 5e18, 0);
+        assertEq(sold, 5e18, "the bid takes all it may");
+        assertEq(before - token.balanceOf(buyer), 5e18, "and no more");
+    }
+
+    /// A creator can buy out their own auction with a flash loan, take their
+    /// share of the raise and sell into the pool (threat model, accepted
+    /// risks). Whatever buyers paid in, that is worth less than the share.
+    function testFuzz_attack_creatorNeverGainsMoreThanTheirShare(uint256 paidIn, uint256 liquidityBps) public {
+        liquidityBps = bound(liquidityBps, auction.MIN_LIQUIDITY_BPS(), 10_000);
+        auction.setDefaultFeeBps(0); // the creator's best case
+        TokenAuction.AuctionParams memory p = TokenAuction.AuctionParams({
+            name: "Cheap",
+            symbol: "CHEAP",
+            metadataURI: "",
+            maxSupply: 2_000_000_000e18,
+            paymentToken: address(usdc),
+            basePrice: 2e15,
+            slope: 4e7,
+            maxRaise: 10e6,
+            liquidityBps: liquidityBps
+        });
+        uint256 terms = auction.termsVersion();
+        vm.prank(creator);
+        uint256 id = auction.createAuction(p, terms);
+        uint256 amount = BondingCurve.maxBuyable(0, bound(paidIn, 0.1e6, 9.9e6), p.basePrice, p.slope, p.maxSupply);
+        vm.startPrank(buyer);
+        usdc.approve(address(auction), type(uint256).max);
+        auction.buyTokens(id, amount, type(uint256).max);
+        vm.stopPrank();
+
+        uint256 loan = 1_000e6;
+        usdc.mint(creator, loan);
+        vm.startPrank(creator);
+        usdc.approve(address(auction), type(uint256).max);
+        auction.buyTokens(id, p.maxSupply, type(uint256).max);
+        auction.migrate(id);
+        if (liquidityBps < 10_000) auction.withdrawProceeds(id);
+        vm.stopPrank();
+        _sellAll(creator, _token(id), auction.poolOf(id));
+
+        (,, uint256 raised,) = auction.auctions(id);
+        assertLe(usdc.balanceOf(creator), loan + raised - (raised * liquidityBps) / 10_000, "at most the advertised share");
+    }
+
+    /// The pause is for new money. It must not keep the pool without its tokens.
+    function test_pause_stillAllowsPlacingHeldTokens() public {
+        uint256 id = _launchCheap();
+        _openAtExtreme(id);
+        auction.migrate(id);
+        auction.pause();
+        HeldTokensPlacer placer = _placer(type(uint256).max);
+        vm.prank(buyer);
+        placer.sellAndPlace(id, 1_000_000e18);
+        assertEq(auction.heldTokens(id), 0);
+    }
+
     /// 620 parked ranges take more gas to sell through than one transaction
     /// has, but a sale can stop part way and the next carry on.
     function test_attack_parkedRangesAreClearedOverSeveralSales() public {

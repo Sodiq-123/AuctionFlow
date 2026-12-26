@@ -60,8 +60,9 @@ contract TokenAuctionBlacklistTest is Test {
     }
 
     function _launch() internal returns (uint256 id) {
+        uint256 terms = auction.termsVersion();
         vm.prank(creator);
-        id = auction.launch("TestToken", "TT", "", address(usdc));
+        id = auction.launch("TestToken", "TT", "", address(usdc), terms);
     }
 
     function test_blacklistedFeeRecipient_cannotBlockSells() public {

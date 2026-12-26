@@ -4,13 +4,13 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { erc20Abi, formatUnits, zeroAddress, type Address } from "viem";
 import { useAccount, usePublicClient, useSimulateContract, useSwitchChain, useWalletClient, useWriteContract } from "wagmi";
-import { AuctionState, tokenAuctionAbi, type AuctionData } from "auctionflow-sdk";
+import { AuctionState, poolSqrtPrice, tokenAuctionAbi, type AuctionData } from "auctionflow-sdk";
 import { chain, explorerUrl, isWeth, uniswap } from "@/lib/config";
 import { readSdk, writeSdk } from "@/lib/sdk";
 import { useTx, type TxStep } from "@/lib/tx";
 import { formatToken } from "@/lib/format";
 import { bpsPercent } from "@/lib/terms";
-import { quoteCall, swapCall, uniswapUrl } from "@/lib/uniswap";
+import { quoteCall, swapCall, tokensToOffer, uniswapUrl } from "@/lib/uniswap";
 import { SignInSheet } from "../Wallet";
 import { SlippageSetting, TxStatusView } from "../TxStatus";
 import { CurrencyBadge, Pill } from "../ui";
@@ -303,8 +303,10 @@ export function PlaceHeldTokens({ auction, symbol, payment }: { auction: Auction
   const { writeContractAsync } = useWriteContract();
   const { switchChain } = useSwitchChain();
   const { status, run, busy, reset } = useTx();
+  const client = usePublicClient();
   const [signIn, setSignIn] = useState(false);
   const [input, setInput] = useState<string | null>(null);
+  const [more, setMore] = useState(false);
 
   // Fails on deployments older than held tokens, which hides the card.
   const { data: held } = useQuery({
@@ -324,10 +326,27 @@ export function PlaceHeldTokens({ auction, symbol, payment }: { auction: Auction
   const placer = readSdk.placerAddress;
   const { balance, allowance } = useWalletFunds(auction.token, placer ?? zeroAddress);
 
+  // What the sale needs right now. Quoting fails if nothing is parked above
+  // the final price, or too much to sell through at once; a token will do then.
+  const { data: suggested } = useQuery({
+    queryKey: ["held-tokens-offer", auction.id.toString(), balance?.toString()],
+    enabled: !!held && !!client && !!balance,
+    refetchInterval: 15_000,
+    queryFn: async () => {
+      const price = await readSdk.getSpotPrice(auction.id);
+      const limit = poolSqrtPrice(price, BigInt(auction.token) < BigInt(payment.address));
+      const paid = await client!.simulateContract(quoteCall(auction.token, payment.address, balance!, limit)).then(
+        ({ result }) => result[0],
+        () => 0n
+      );
+      return tokensToOffer(paid, price, balance!);
+    },
+  });
+
   if (!held) return status.state === "done" ? <TxStatusView status={status} doneText="Added. They're locked in the pool." /> : null;
 
   const wrongChain = !!address && chainId !== chain.id;
-  const text = input ?? (balance ? formatUnits(balance, 18) : "");
+  const text = input ?? (suggested ? formatUnits(suggested, 18) : "");
   const maxTokens = parseInput(text, 18);
   const canSell = !!placer && !!balance;
   const insufficient = maxTokens !== null && balance !== undefined && maxTokens > balance;
@@ -343,8 +362,17 @@ export function PlaceHeldTokens({ auction, symbol, payment }: { auction: Auction
         send: () => writeContractAsync({ address: auction.token, abi: erc20Abi, functionName: "approve", args: [placer!, maxTokens!] }),
       });
     }
-    steps.push({ label: "Sell and add coins", send: () => sdk.sellAndPlaceHeldTokens(auction.id, maxTokens!) });
-    return run(steps);
+    let places = true;
+    steps.push({
+      label: "Sell and add coins",
+      send: async () => {
+        const step = await sdk.stepHeldTokens(auction.id, maxTokens!);
+        places = step.places;
+        return step.hash;
+      },
+    });
+    setMore(false);
+    if (await run(steps)) setMore(!places);
   }
 
   const label = !address
@@ -357,7 +385,9 @@ export function PlaceHeldTokens({ auction, symbol, payment }: { auction: Auction
           ? "Waiting for the price"
           : insufficient
             ? `Not enough ${symbol}`
-            : "Sell and add them";
+            : more
+              ? "Keep going"
+              : "Sell and add them";
 
   return (
     <section className="card flex flex-col gap-3 p-5" aria-label="Coins waiting for the pool">
@@ -397,7 +427,7 @@ export function PlaceHeldTokens({ auction, symbol, payment }: { auction: Auction
       >
         {busy ? "Adding…" : label}
       </button>
-      <TxStatusView status={status} />
+      <TxStatusView status={status} doneText="Part of the way there. Someone left too much in the way for one transaction, so press again to keep going." />
       <SignInSheet open={signIn} onClose={() => setSignIn(false)} />
     </section>
   );
