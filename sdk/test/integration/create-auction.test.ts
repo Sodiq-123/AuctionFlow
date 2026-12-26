@@ -111,9 +111,9 @@ describe("AuctionFlowSDK construction", () => {
     });
     expect(sdk.chainId).toBe(84532);
     expect(sdk.auctionAddress).toBe(
-      "0x90ae8adfe275ab923b4f74c3958552ffb66b3547"
+      "0x4265c0c9f896f6715d1218dbc90989e3c4f2f6fc"
     );
-    expect(sdk.placerAddress).toBe("0xde25da4f2da77518db37351b90b33edf7ee477cd");
+    expect(sdk.placerAddress).toBe("0xbfb0920c43daea9e8ad167e2aab81cecaaa01532");
   });
 
   it("doesn't pair the built-in placer with another deployment", () => {

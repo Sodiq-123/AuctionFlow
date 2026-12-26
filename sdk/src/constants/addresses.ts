@@ -2,13 +2,13 @@ import { Address } from "viem";
 import { SupportedChainId } from "../types";
 
 export const AUCTION_ADDRESSES: Record<SupportedChainId, Address> = {
-  84532: "0x90ae8adfe275ab923b4f74c3958552ffb66b3547",
+  84532: "0x4265c0c9f896f6715d1218dbc90989e3c4f2f6fc",
   8453: "0x0000000000000000000000000000000000000000", // not yet deployed
 };
 
 /** HeldTokensPlacer for each address above: it works with that deployment only. */
 export const PLACER_ADDRESSES: Record<SupportedChainId, Address> = {
-  84532: "0xde25da4f2da77518db37351b90b33edf7ee477cd",
+  84532: "0xbfb0920c43daea9e8ad167e2aab81cecaaa01532",
   8453: "0x0000000000000000000000000000000000000000", // not yet deployed
 };
 

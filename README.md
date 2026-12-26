@@ -30,7 +30,7 @@ An open-source token launchpad for EVM chains: launch a token in one call, trade
                Base + Base Sepolia
 ```
 
-**Deployed contract (Base Sepolia):** [`0x90aE8adfE275aB923B4f74c3958552ffB66b3547`](https://sepolia.basescan.org/address/0x90aE8adfE275aB923B4f74c3958552ffB66b3547), owned by a [Safe multisig](https://sepolia.basescan.org/address/0xAF5720976293406F94905cc5E60CA8c431eff2D3)
+**Deployed contract (Base Sepolia):** [`0x4265C0C9f896f6715d1218DbC90989E3C4F2F6Fc`](https://sepolia.basescan.org/address/0x4265C0C9f896f6715d1218DbC90989E3C4F2F6Fc), owned by a [Safe multisig](https://sepolia.basescan.org/address/0xAF5720976293406F94905cc5E60CA8c431eff2D3)
 
 ---
 

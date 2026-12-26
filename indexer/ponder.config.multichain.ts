@@ -13,8 +13,8 @@ import { AuctionTokenAbi, UniswapV3PoolAbi } from "./abis/children";
  *   TOKEN_AUCTION_BASE_ADDRESS=0x...   (fill after mainnet deployment)
  *   TOKEN_AUCTION_BASE_START_BLOCK=... (fill after mainnet deployment)
  */
-const SEPOLIA_AUCTION = "0x90ae8adfe275ab923b4f74c3958552ffb66b3547";
-const SEPOLIA_START_BLOCK = 76536990;
+const SEPOLIA_AUCTION = "0x4265c0c9f896f6715d1218dbc90989e3c4f2f6fc";
+const SEPOLIA_START_BLOCK = 76884131;
 const BASE_AUCTION = (process.env.TOKEN_AUCTION_BASE_ADDRESS ??
   "0x0000000000000000000000000000000000000000") as `0x${string}`;
 const BASE_START_BLOCK = Number(process.env.TOKEN_AUCTION_BASE_START_BLOCK ?? 0);

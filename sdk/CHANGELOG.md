@@ -1,5 +1,26 @@
 # auctionflow-sdk
 
+## 4.0.0
+
+### Major Changes
+
+- 2ce8f0c: For the contract that fixes the findings of an independent review. It needs that
+  contract: `launch` and `createAuction` don't work with earlier deployments.
+
+  - `launch` and `createAuction` now name the version of the launch terms the
+    creator saw, and revert with "Terms changed" if the protocol changed a fee or
+    a preset since. Pass it as `expectedTerms`, from the new `getTermsVersion`; the
+    default is the version in force when you call.
+  - An auction must commit at least 80% of its raise to the Uniswap pool, up from
+    20% (`MIN_LIQUIDITY_BPS`), and the builder's default is now 80%, up from 50%
+    (`DEFAULT_LIQUIDITY_BPS`).
+  - Add `stepHeldTokens`, for a pool with more parked above the final price than one
+    transaction can sell through, and `poolSqrtPrice`, the Uniswap price for a curve
+    price.
+  - Base Sepolia now points at `0x4265C0C9f896f6715d1218DbC90989E3C4F2F6Fc`, that
+    contract, and its HeldTokensPlacer at
+    `0xBFB0920C43daEA9E8aD167e2AAB81CECAAa01532`.
+
 ## 3.2.0
 
 ### Minor Changes
